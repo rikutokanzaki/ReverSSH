@@ -12,8 +12,34 @@ impl ProxyServer {
         session_id: &str,
         target_backend: &str,
     ) -> anyhow::Result<()> {
-        let current_cwd = self.session_cwd(session_id).await?;
         let old_backend = self.backend_for_migration(session_id).await?;
+        let current_cwd = match old_backend.query_cwd().await {
+            Ok(Some(cwd)) => {
+                let cwd = PathBuf::from(cwd);
+                let cwd_str = cwd.to_string_lossy();
+                if let Err(error) = self.update_session_cwd(session_id, &cwd_str).await {
+                    warn!(
+                        "Failed to update current CWD before migration for session {}: {:?}",
+                        session_id, error
+                    );
+                }
+                Some(cwd)
+            }
+            Ok(None) => {
+                warn!(
+                    "Backend returned no CWD before migration for session {}; using cached CWD",
+                    session_id
+                );
+                self.session_cwd(session_id).await?
+            }
+            Err(error) => {
+                warn!(
+                    "Failed to query current CWD before migration for session {}: {:?}; using cached CWD",
+                    session_id, error
+                );
+                self.session_cwd(session_id).await?
+            }
+        };
         let new_backend = self.connect_to_backend(target_backend).await?;
 
         self.context
@@ -86,10 +112,9 @@ impl ProxyServer {
 
         let cd_cmd = format!("cd {}", cwd.display());
         match backend.execute_command(&cd_cmd).await {
-            Ok(result) => {
-                if let Some(verified_cwd) = result.cwd
-                    && let Err(error) = self.update_session_cwd(session_id, &verified_cwd).await
-                {
+            Ok(_result) => {
+                let cwd_str = cwd.to_string_lossy();
+                if let Err(error) = self.update_session_cwd(session_id, &cwd_str).await {
                     warn!(
                         "Failed to update migrated CWD for session {}: {:?}",
                         session_id, error

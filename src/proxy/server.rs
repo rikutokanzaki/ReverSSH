@@ -739,7 +739,15 @@ impl ProxyServer {
         })
         .await;
 
-        let cwd_str = response_cwd.as_deref().unwrap_or("/");
+        let cached_cwd = if response_cwd.is_none() {
+            self.get_session_cwd(session_id).await
+        } else {
+            None
+        };
+        let cwd_str = response_cwd
+            .as_deref()
+            .or(cached_cwd.as_deref())
+            .unwrap_or("/");
 
         if let Some(session_lock) = self.context.session_manager.get_session(session_id).await {
             let session_data = session_lock.read().await;
