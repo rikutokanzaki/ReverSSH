@@ -49,7 +49,7 @@ pub struct Client {
 }
 
 fn is_cd_command(command: &str) -> bool {
-    command.trim_start().split_whitespace().next() == Some("cd")
+    command.split_whitespace().next() == Some("cd")
 }
 
 impl Client {
