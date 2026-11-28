@@ -299,6 +299,19 @@ async fn run_tests(host: &str, port: u16, user: &str, password: &str) -> Result<
     assert_output(&output, "/tmp")?;
     assert_prompt_cwd(&output, "/tmp")?;
 
+    session.channel.data(&b"cd /\r"[..]).await?;
+    session.read_until_prompt(Some("/")).await?;
+    session.channel.data(&b"cd root\r"[..]).await?;
+    let output = session.read_until_prompt(Some("~")).await?;
+    assert_prompt_cwd(&output, "~")?;
+
+    let output = session.send(b"pwd -P\r").await?;
+    assert_output(&output, "/root")?;
+    assert_prompt_cwd(&output, "~")?;
+
+    session.channel.data(&b"cd /tmp\r"[..]).await?;
+    session.read_until_prompt(Some("/tmp")).await?;
+
     let output = session.send(b"echo beelzebub-ok\r").await?;
     assert_output(&output, "beelzebub-ok")?;
     assert_prompt_cwd(&output, "/tmp")?;
