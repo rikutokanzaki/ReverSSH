@@ -2,7 +2,7 @@ use log::warn;
 use russh::ChannelId;
 use russh::keys::ssh_encoding::bytes::Bytes;
 use russh::server::Session;
-use unicode_width::UnicodeWidthChar;
+use unicode_width::UnicodeWidthStr;
 
 pub(crate) struct Renderer;
 
@@ -64,10 +64,7 @@ impl Renderer {
         out.push_str(&prompt);
         out.push_str(request.buffer);
 
-        let tail_cols: usize = request.buffer[request.cursor..]
-            .chars()
-            .map(|c| c.width().unwrap_or(1))
-            .sum();
+        let tail_cols = display_width(&request.buffer[request.cursor..]);
         if tail_cols > 0 {
             out.push_str(&format!("\x1b[{}D", tail_cols));
         }
@@ -141,6 +138,10 @@ fn normalize_line_endings(input: &[u8]) -> Vec<u8> {
     out
 }
 
+fn display_width(text: &str) -> usize {
+    UnicodeWidthStr::width(text)
+}
+
 fn has_bare_lf(input: &[u8]) -> bool {
     input
         .iter()
@@ -150,7 +151,13 @@ fn has_bare_lf(input: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::Renderer;
+    use super::{Renderer, display_width};
+
+    #[test]
+    fn calculates_terminal_width_for_wide_and_combining_characters() {
+        assert_eq!(display_width("あ"), 2);
+        assert_eq!(display_width("か\u{3099}"), 2);
+    }
 
     #[test]
     fn renders_root_home_as_tilde() {
