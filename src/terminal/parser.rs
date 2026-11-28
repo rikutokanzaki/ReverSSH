@@ -55,7 +55,7 @@ impl TerminalOutputParser {
 
         let prompt = &line[..prompt_end];
         let cwd = prompt.rsplit_once(':')?.1.trim();
-        cwd.starts_with('/').then(|| cwd.to_string())
+        (cwd.starts_with('/') || cwd == "~" || cwd.starts_with("~/")).then(|| cwd.to_string())
     }
 
     pub(crate) fn cwd_query() -> String {
@@ -161,6 +161,18 @@ mod tests {
                 b"cd /tmp/a/b\r\nalice@host.example:/tmp/a/b$"
             ),
             Some("/tmp/a/b".to_string())
+        );
+    }
+
+    #[test]
+    fn extracts_tilde_cwd_from_prompt() {
+        assert_eq!(
+            TerminalOutputParser::extract_cwd_from_prompt(b"root@host.example:~#"),
+            Some("~".to_string())
+        );
+        assert_eq!(
+            TerminalOutputParser::extract_cwd_from_prompt(b"tomcat@host.example:~/apps$"),
+            Some("~/apps".to_string())
         );
     }
 }

@@ -48,10 +48,6 @@ pub struct Client {
     pub channel: Arc<Mutex<Option<Channel<ClientMsg>>>>,
 }
 
-fn is_cd_command(command: &str) -> bool {
-    command.split_whitespace().next() == Some("cd")
-}
-
 impl Client {
     pub async fn connect(config: BackendConfig, username: &str, password: &str) -> Result<Self> {
         let ssh_config = russh_client::Config::default();
@@ -119,24 +115,7 @@ impl Client {
 
         drop(handle);
 
-        let prompt_cwd = self.wait_for_initial_prompt(&mut channel).await?;
-        let initial_cwd = match Self::query_cwd_on_channel(&mut channel).await {
-            Ok(Some(cwd)) => Some(cwd),
-            Ok(None) => {
-                warn!(
-                    "Backend returned no initial CWD for {}; using prompt CWD",
-                    self.name
-                );
-                prompt_cwd
-            }
-            Err(error) => {
-                warn!(
-                    "Failed to query initial CWD for {}: {:?}; using prompt CWD",
-                    self.name, error
-                );
-                prompt_cwd
-            }
-        };
+        let initial_cwd = self.wait_for_initial_prompt(&mut channel).await?;
 
         let mut channel_lock = self.channel.lock().await;
         *channel_lock = Some(channel);
@@ -281,28 +260,7 @@ impl Client {
 
         let raw_output = output;
         let displayed_output = TerminalOutputParser::clean_output(&raw_output, cmd);
-        let prompt_cwd = TerminalOutputParser::extract_cwd_from_prompt(&raw_output);
-        let cwd = if is_cd_command(cmd) {
-            match Self::query_cwd_on_channel(channel).await {
-                Ok(Some(cwd)) => Some(cwd),
-                Ok(None) => {
-                    warn!(
-                        "Backend returned no CWD after command {:?}; using prompt CWD",
-                        cmd
-                    );
-                    prompt_cwd
-                }
-                Err(error) => {
-                    warn!(
-                        "Failed to query CWD after command {:?}: {:?}; using prompt CWD",
-                        cmd, error
-                    );
-                    prompt_cwd
-                }
-            }
-        } else {
-            prompt_cwd
-        };
+        let cwd = TerminalOutputParser::extract_cwd_from_prompt(&raw_output);
 
         drop(channel_lock);
 
