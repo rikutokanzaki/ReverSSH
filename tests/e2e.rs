@@ -283,6 +283,9 @@ async fn run_tests(host: &str, port: u16, user: &str, password: &str) -> Result<
         .read_until_prompt(Some("/tmp/reverssh-tab-target"))
         .await?;
 
+    session.channel.data(&b"cd /tmp\r"[..]).await?;
+    session.read_until_prompt(Some("/tmp")).await?;
+
     let output = session.send(b"echo abc\r").await?;
     assert_output(&output, "abc")?;
 
@@ -290,11 +293,29 @@ async fn run_tests(host: &str, port: u16, user: &str, password: &str) -> Result<
 
     let output = session.send(b"echo cowrie-ok\r").await?;
     assert_output(&output, "cowrie-ok")?;
+    assert_prompt_cwd(&output, "/tmp")?;
+
+    let output = session.send(b"pwd -P\r").await?;
+    assert_output(&output, "/tmp")?;
+    assert_prompt_cwd(&output, "/tmp")?;
 
     let output = session.send(b"echo beelzebub-ok\r").await?;
     assert_output(&output, "beelzebub-ok")?;
+    assert_prompt_cwd(&output, "/tmp")?;
+
+    let output = session.send(b"pwd -P\r").await?;
+    assert_output(&output, "/tmp")?;
+    assert_prompt_cwd(&output, "/tmp")?;
 
     session.close().await
+}
+
+fn assert_prompt_cwd(output: &[u8], expected: &str) -> Result<()> {
+    match prompt_cwd(output) {
+        Some(cwd) if cwd == expected => Ok(()),
+        Some(cwd) => bail!("expected prompt CWD {expected:?}, got {cwd:?}: {output:?}"),
+        None => bail!("failed to find prompt CWD {expected:?}: {output:?}"),
+    }
 }
 
 fn assert_output(output: &[u8], expected: &str) -> Result<()> {
