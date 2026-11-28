@@ -49,8 +49,6 @@ pub struct Client {
 }
 
 impl Client {
-    const CWD_QUERY: &'static str = "pwd -P";
-
     pub async fn connect(config: BackendConfig, username: &str, password: &str) -> Result<Self> {
         let ssh_config = russh_client::Config::default();
 
@@ -118,7 +116,7 @@ impl Client {
         drop(handle);
 
         self.wait_for_initial_prompt(&mut channel).await?;
-        let initial_cwd = self.query_cwd(&mut channel).await?;
+        let initial_cwd = Self::query_cwd_on_channel(&mut channel).await?;
 
         let mut channel_lock = self.channel.lock().await;
         *channel_lock = Some(channel);
@@ -160,9 +158,10 @@ impl Client {
         }
     }
 
-    async fn query_cwd(&self, channel: &mut Channel<ClientMsg>) -> Result<Option<String>> {
+    async fn query_cwd_on_channel(channel: &mut Channel<ClientMsg>) -> Result<Option<String>> {
+        let query = format!("{}\n", TerminalOutputParser::cwd_query());
         channel
-            .data(format!("{}\n", Self::CWD_QUERY).as_bytes())
+            .data(query.as_bytes())
             .await
             .context("Failed to query backend CWD")?;
 
@@ -174,12 +173,10 @@ impl Client {
                 Ok(Some(ChannelMsg::Data { ref data })) => {
                     output.extend_from_slice(data);
 
-                    if let Some(cwd) = TerminalOutputParser::extract_pwd_output(&output) {
-                        return Ok(Some(cwd));
-                    }
-
-                    if TerminalOutputParser::is_prompt(&output) {
-                        return Ok(None);
+                    if TerminalOutputParser::extract_cwd_from_output(&output).is_some()
+                        && TerminalOutputParser::is_prompt(&output)
+                    {
+                        return Ok(TerminalOutputParser::extract_cwd_from_output(&output));
                     }
                 }
                 Ok(Some(ChannelMsg::Eof)) => return Ok(None),
@@ -188,6 +185,12 @@ impl Client {
                 Err(_) => return Ok(None),
             }
         }
+    }
+
+    pub(crate) async fn query_cwd(&self) -> Result<Option<String>> {
+        let mut channel_lock = self.channel.lock().await;
+        let channel = channel_lock.as_mut().context("Channel not opened")?;
+        Self::query_cwd_on_channel(channel).await
     }
 
     pub(crate) async fn execute_command(&self, cmd: &str) -> Result<CommandExecutionResult> {
@@ -253,10 +256,12 @@ impl Client {
             }
         }
 
-        let cwd = self.query_cwd(channel).await?;
         drop(channel_lock);
+
         let raw_output = output;
         let displayed_output = TerminalOutputParser::clean_output(&raw_output, cmd);
+
+        let cwd = TerminalOutputParser::extract_cwd_from_prompt(&raw_output);
 
         Ok(CommandExecutionResult {
             raw_output,

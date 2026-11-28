@@ -9,6 +9,9 @@ lazy_static! {
 }
 
 impl TerminalOutputParser {
+    pub(crate) const CWD_MARKER_START: &'static str = "__REVSSH_CWD__";
+    pub(crate) const CWD_MARKER_END: &'static str = "__REVSSH_CWD_END__";
+
     pub(crate) fn is_prompt(data: &[u8]) -> bool {
         if let Ok(text) = std::str::from_utf8(data) {
             let ansi_stripped = ANSI_ESCAPE_RE.replace_all(text, "");
@@ -22,14 +25,45 @@ impl TerminalOutputParser {
         false
     }
 
-    pub(crate) fn extract_pwd_output(data: &[u8]) -> Option<String> {
+    pub(crate) fn extract_cwd_from_output(data: &[u8]) -> Option<String> {
         let text = String::from_utf8_lossy(data);
         let ansi_stripped = ANSI_ESCAPE_RE.replace_all(&text, "");
 
-        ansi_stripped.lines().rev().find_map(|line| {
-            let value = line.trim();
-            (value.starts_with('/') && !value.contains(['\r', '\n'])).then(|| value.to_string())
-        })
+        let marker_start = ansi_stripped.rfind(Self::CWD_MARKER_START)?;
+        let cwd_start = marker_start + Self::CWD_MARKER_START.len();
+        let cwd_end = ansi_stripped[cwd_start..].find(Self::CWD_MARKER_END)? + cwd_start;
+        let cwd = ansi_stripped[cwd_start..cwd_end].trim();
+
+        (!cwd.is_empty()).then(|| cwd.to_string())
+    }
+
+    pub(crate) fn extract_cwd_from_prompt(data: &[u8]) -> Option<String> {
+        let text = String::from_utf8_lossy(data);
+        let ansi_stripped = ANSI_ESCAPE_RE.replace_all(&text, "");
+        let line = ansi_stripped
+            .lines()
+            .rfind(|line| !line.trim().is_empty())?
+            .trim_end();
+        let prompt_end = line
+            .char_indices()
+            .rfind(|(_, c)| *c == '$' || *c == '#')
+            .map(|(index, _)| index)?;
+
+        if !line[prompt_end + 1..].trim().is_empty() {
+            return None;
+        }
+
+        let prompt = &line[..prompt_end];
+        let cwd = prompt.rsplit_once(':')?.1.trim();
+        cwd.starts_with('/').then(|| cwd.to_string())
+    }
+
+    pub(crate) fn cwd_query() -> String {
+        format!(
+            "printf '\\n{}'; pwd -P; printf '{}\\n'",
+            Self::CWD_MARKER_START,
+            Self::CWD_MARKER_END
+        )
     }
 
     pub(crate) fn clean_output(data: &[u8], cmd: &str) -> Vec<u8> {
@@ -111,18 +145,22 @@ mod tests {
     }
 
     #[test]
-    fn extracts_cwd_from_pwd_output() {
+    fn extracts_cwd_from_hosts_with_dots() {
         assert_eq!(
-            TerminalOutputParser::extract_pwd_output(b"pwd -P\n/a/b/c/d\nroot@host:/a/b/c/d$ "),
-            Some("/a/b/c/d".to_string())
+            TerminalOutputParser::extract_cwd_from_output(
+                b"cd /tmp; printf '\\n__REVSSH_CWD__'; pwd -P; printf '__REVSSH_CWD_END__\\n'\r\n__REVSSH_CWD__/tmp__REVSSH_CWD_END__\r\nalice@host.example:/tmp$"
+            ),
+            Some("/tmp".to_string())
         );
     }
 
     #[test]
-    fn ignores_prompt_when_extracting_pwd_output() {
+    fn extracts_cwd_from_prompt() {
         assert_eq!(
-            TerminalOutputParser::extract_pwd_output(b"root@host:/wrong/path$ "),
-            None
+            TerminalOutputParser::extract_cwd_from_prompt(
+                b"cd /tmp/a/b\r\nalice@host.example:/tmp/a/b$"
+            ),
+            Some("/tmp/a/b".to_string())
         );
     }
 }
