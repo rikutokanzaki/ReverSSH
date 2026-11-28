@@ -9,8 +9,8 @@ lazy_static! {
 }
 
 impl TerminalOutputParser {
-    pub(crate) const CWD_MARKER_START: &'static str = "__REVSSH_CWD__";
-    pub(crate) const CWD_MARKER_END: &'static str = "__REVSSH_CWD_END__";
+    pub(crate) const CWD_MARKER_START: &'static str = "__CWD_START__";
+    pub(crate) const CWD_MARKER_END: &'static str = "__CWD_END__";
 
     pub(crate) fn is_prompt(data: &[u8]) -> bool {
         if let Ok(text) = std::str::from_utf8(data) {
@@ -148,7 +148,7 @@ mod tests {
     fn extracts_cwd_from_hosts_with_dots() {
         assert_eq!(
             TerminalOutputParser::extract_cwd_from_output(
-                b"cd /tmp; printf '\\n__REVSSH_CWD__'; pwd -P; printf '__REVSSH_CWD_END__\\n'\r\n__REVSSH_CWD__/tmp__REVSSH_CWD_END__\r\nalice@host.example:/tmp$"
+                b"cd /tmp; printf '\\n__CWD_START__'; pwd -P; printf '__CWD_END__\\n'\r\n__CWD_START__/tmp__CWD_END__\r\nalice@host.example:/tmp$"
             ),
             Some("/tmp".to_string())
         );
