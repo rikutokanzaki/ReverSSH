@@ -43,6 +43,16 @@ pub(crate) struct AuthLogEvent<'a> {
     pub(crate) success: bool,
 }
 
+pub(crate) struct SessionCloseLogEvent<'a> {
+    pub(crate) mode: &'a str,
+    pub(crate) session_id: &'a str,
+    pub(crate) src_ip: &'a str,
+    pub(crate) src_port: u16,
+    pub(crate) username: &'a str,
+    pub(crate) duration_secs: f64,
+    pub(crate) message: &'a str,
+}
+
 #[derive(Serialize)]
 struct AuthLogEntry<'a> {
     timestamp: String,
@@ -185,27 +195,18 @@ impl SessionLogger {
         }
     }
 
-    pub(crate) fn log_session_close(
-        &self,
-        mode: &str,
-        session_id: &str,
-        src_ip: &str,
-        src_port: u16,
-        username: &str,
-        duration_secs: f64,
-        message: &str,
-    ) {
+    pub(crate) fn log_session_close(&self, event: &SessionCloseLogEvent<'_>) {
         let log_entry = SessionCloseLogEntry {
             timestamp: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             event_type: "ReverSSH",
             eventid: "reverssh.session.close",
-            mode,
-            session_id,
-            src_ip,
-            src_port,
-            username,
-            duration: format!("{:.2}s", duration_secs),
-            message,
+            mode: event.mode,
+            session_id: event.session_id,
+            src_ip: event.src_ip,
+            src_port: event.src_port,
+            username: event.username,
+            duration: format!("{:.2}s", event.duration_secs),
+            message: event.message,
             protocol: "ssh",
         };
 

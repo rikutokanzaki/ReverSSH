@@ -2,7 +2,7 @@ use chrono::Utc;
 
 use crate::client::handler::CommandEndReason;
 use crate::proxy::server::ProxyServer;
-use crate::session::logger::CommandLogEvent;
+use crate::session::logger::{CommandLogEvent, SessionCloseLogEvent};
 
 pub(super) struct CommandExecutionAudit<'a> {
     pub(super) session_id: &'a str,
@@ -134,15 +134,15 @@ impl ProxyServer {
         let logger = self.context.session_manager.get_logger();
         let logger_guard = logger.lock().await;
         let mode = self.context.mode_resolver.current_mode_name();
-        logger_guard.log_session_close(
-            &mode,
+        logger_guard.log_session_close(&SessionCloseLogEvent {
+            mode: &mode,
             session_id,
-            &src_ip,
+            src_ip: &src_ip,
             src_port,
-            &username,
+            username: &username,
             duration_secs,
             message,
-        );
+        });
 
         drop(logger_guard);
 
