@@ -3,6 +3,10 @@ use russh::client::{self, AuthResult, Handle, Msg as ClientMsg};
 use russh::{Channel, ChannelMsg};
 use std::sync::Arc;
 use std::time::Duration;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 use tokio::time::{sleep, timeout};
 
 struct TestClient;
@@ -283,6 +287,9 @@ async fn run_tests(host: &str, port: u16, user: &str, password: &str) -> Result<
         .read_until_prompt(Some("/tmp/reverssh-tab-target"))
         .await?;
 
+    session.channel.data(&b"cd /tmp\r"[..]).await?;
+    session.read_until_prompt(Some("/tmp")).await?;
+
     let output = session.send(b"echo abc\r").await?;
     assert_output(&output, "abc")?;
 
@@ -290,11 +297,42 @@ async fn run_tests(host: &str, port: u16, user: &str, password: &str) -> Result<
 
     let output = session.send(b"echo cowrie-ok\r").await?;
     assert_output(&output, "cowrie-ok")?;
+    assert_prompt_cwd(&output, "/tmp")?;
+
+    let output = session.send(b"pwd -P\r").await?;
+    assert_output(&output, "/tmp")?;
+    assert_prompt_cwd(&output, "/tmp")?;
+
+    session.channel.data(&b"cd /\r"[..]).await?;
+    session.read_until_prompt(Some("/")).await?;
+    session.channel.data(&b"cd root\r"[..]).await?;
+    let output = session.read_until_prompt(Some("~")).await?;
+    assert_prompt_cwd(&output, "~")?;
+
+    let output = session.send(b"pwd -P\r").await?;
+    assert_output(&output, "/root")?;
+    assert_prompt_cwd(&output, "~")?;
+
+    session.channel.data(&b"cd /tmp\r"[..]).await?;
+    session.read_until_prompt(Some("/tmp")).await?;
 
     let output = session.send(b"echo beelzebub-ok\r").await?;
     assert_output(&output, "beelzebub-ok")?;
+    assert_prompt_cwd(&output, "/tmp")?;
+
+    let output = session.send(b"pwd -P\r").await?;
+    assert_output(&output, "/tmp")?;
+    assert_prompt_cwd(&output, "/tmp")?;
 
     session.close().await
+}
+
+fn assert_prompt_cwd(output: &[u8], expected: &str) -> Result<()> {
+    match prompt_cwd(output) {
+        Some(cwd) if cwd == expected => Ok(()),
+        Some(cwd) => bail!("expected prompt CWD {expected:?}, got {cwd:?}: {output:?}"),
+        None => bail!("failed to find prompt CWD {expected:?}: {output:?}"),
+    }
 }
 
 fn assert_output(output: &[u8], expected: &str) -> Result<()> {
@@ -302,6 +340,27 @@ fn assert_output(output: &[u8], expected: &str) -> Result<()> {
     if !text.contains(expected) {
         bail!("expected {expected:?} in SSH output: {text:?}");
     }
+    Ok(())
+}
+
+fn assert_log_events(path: &Path) -> Result<()> {
+    let log = fs::read_to_string(path)
+        .with_context(|| format!("failed to read ReverSSH log at {}", path.display()))?;
+
+    for event in [
+        "reverssh.login.attempt",
+        "reverssh.command.input",
+        "reverssh.session.close",
+    ] {
+        if !log.contains(event) {
+            bail!("expected {event:?} in ReverSSH log {}", path.display());
+        }
+    }
+
+    if !log.contains("\"username\":\"root\"") {
+        bail!("expected the authenticated test user in ReverSSH log");
+    }
+
     Ok(())
 }
 
@@ -313,6 +372,9 @@ async fn ssh_e2e() -> Result<()> {
         .parse::<u16>()?;
     let user = std::env::var("SSH_USER").unwrap_or_else(|_| "root".to_string());
     let password = std::env::var("SSH_PASSWORD").unwrap_or_else(|_| "test-password".to_string());
+    let log_path = std::env::var("LOG_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/var/log/reverssh/reverssh.log"));
 
     TestSession::assert_password_rejected(&host, port, &user, "rejected-password").await?;
 
@@ -320,6 +382,7 @@ async fn ssh_e2e() -> Result<()> {
     loop {
         match run_tests(&host, port, &user, &password).await {
             Ok(()) => {
+                assert_log_events(&log_path)?;
                 return Ok(());
             }
             Err(error) if tokio::time::Instant::now() < deadline => {

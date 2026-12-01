@@ -24,14 +24,19 @@ WORKDIR /app
 COPY --from=builder /build/target/release/reverssh /app/
 COPY config /config
 
-RUN groupadd --system --gid 1000 reverssh && \
-  useradd --system --uid 1000 --gid reverssh --create-home --home-dir /home/reverssh \
+RUN if getent group 1000 >/dev/null; then \
+    reverssh_group="$(getent group 1000 | cut -d: -f1)"; \
+  else \
+    groupadd --system --gid 1000 reverssh; \
+    reverssh_group=reverssh; \
+  fi && \
+  useradd --system --uid 1000 --gid "$reverssh_group" --create-home --home-dir /home/reverssh \
     --shell /usr/sbin/nologin reverssh && \
   mkdir -p /app/logs /certs /config/authorized_keys /var/log/reverssh && \
   chmod +x /app/reverssh && \
-  chown -R reverssh:reverssh /app /certs /config /var/log/reverssh /home/reverssh
+  chown -R 1000:1000 /app /certs /config /var/log/reverssh /home/reverssh
 
-USER reverssh:reverssh
+USER reverssh:1000
 
 EXPOSE 2222
 

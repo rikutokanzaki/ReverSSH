@@ -138,8 +138,7 @@ impl Client {
 
                         if TerminalOutputParser::is_prompt(&buffer) {
                             info!("Initial prompt received from backend: {}", self.name);
-                            let cwd = TerminalOutputParser::extract_cwd_from_output(&buffer);
-                            return Ok(cwd);
+                            return Ok(TerminalOutputParser::extract_cwd_from_prompt(&buffer));
                         }
                     }
                     ChannelMsg::Eof => {
@@ -159,6 +158,41 @@ impl Client {
                 }
             }
         }
+    }
+
+    async fn query_cwd_on_channel(channel: &mut Channel<ClientMsg>) -> Result<Option<String>> {
+        let query = format!("{}\n", TerminalOutputParser::cwd_query());
+        channel
+            .data(query.as_bytes())
+            .await
+            .context("Failed to query backend CWD")?;
+
+        let mut output = Vec::new();
+        let timeout_duration = Duration::from_secs(10);
+
+        loop {
+            match timeout(timeout_duration, channel.wait()).await {
+                Ok(Some(ChannelMsg::Data { ref data })) => {
+                    output.extend_from_slice(data);
+
+                    if TerminalOutputParser::extract_cwd_from_output(&output).is_some()
+                        && TerminalOutputParser::is_prompt(&output)
+                    {
+                        return Ok(TerminalOutputParser::extract_cwd_from_output(&output));
+                    }
+                }
+                Ok(Some(ChannelMsg::Eof)) => return Ok(None),
+                Ok(Some(_)) => {}
+                Ok(None) => return Ok(None),
+                Err(_) => return Ok(None),
+            }
+        }
+    }
+
+    pub(crate) async fn query_cwd(&self) -> Result<Option<String>> {
+        let mut channel_lock = self.channel.lock().await;
+        let channel = channel_lock.as_mut().context("Channel not opened")?;
+        Self::query_cwd_on_channel(channel).await
     }
 
     pub(crate) async fn execute_command(&self, cmd: &str) -> Result<CommandExecutionResult> {
@@ -224,11 +258,11 @@ impl Client {
             }
         }
 
-        drop(channel_lock);
-
-        let cwd = TerminalOutputParser::extract_cwd_from_output(&output);
         let raw_output = output;
         let displayed_output = TerminalOutputParser::clean_output(&raw_output, cmd);
+        let cwd = TerminalOutputParser::extract_cwd_from_prompt(&raw_output);
+
+        drop(channel_lock);
 
         Ok(CommandExecutionResult {
             raw_output,
