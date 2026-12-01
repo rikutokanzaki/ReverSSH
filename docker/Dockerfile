@@ -14,6 +14,9 @@ RUN cargo build --locked --release
 
 FROM ubuntu:24.04
 
+ARG REVERSSH_UID=999
+ARG REVERSSH_GID=999
+
 RUN apt-get update && \
   apt-get install -y --no-install-recommends ca-certificates libssl3 && \
   apt-get upgrade -y && \
@@ -24,19 +27,11 @@ WORKDIR /app
 COPY --from=builder /build/target/release/reverssh /app/
 COPY config /config
 
-RUN if getent group 1000 >/dev/null; then \
-    reverssh_group="$(getent group 1000 | cut -d: -f1)"; \
-  else \
-    groupadd --system --gid 1000 reverssh; \
-    reverssh_group=reverssh; \
-  fi && \
-  useradd --system --uid 1000 --gid "$reverssh_group" --create-home --home-dir /home/reverssh \
-    --shell /usr/sbin/nologin reverssh && \
-  mkdir -p /app/logs /certs /config/authorized_keys /var/log/reverssh && \
+RUN mkdir -p /app/logs /certs /config/authorized_keys /var/log/reverssh /home/reverssh && \
   chmod +x /app/reverssh && \
-  chown -R 1000:1000 /app /certs /config /var/log/reverssh /home/reverssh
+  chown -R ${REVERSSH_UID}:${REVERSSH_GID} /app /certs /config /var/log/reverssh /home/reverssh
 
-USER reverssh:1000
+USER ${REVERSSH_UID}:${REVERSSH_GID}
 
 EXPOSE 2222
 
