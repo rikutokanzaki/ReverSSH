@@ -364,6 +364,19 @@ fn assert_log_events(path: &Path) -> Result<()> {
     Ok(())
 }
 
+async fn wait_for_log_events(path: &Path, deadline: tokio::time::Instant) -> Result<()> {
+    loop {
+        match assert_log_events(path) {
+            Ok(()) => return Ok(()),
+            Err(error) if tokio::time::Instant::now() < deadline => {
+                eprintln!("E2E log startup retry: {error:#}");
+                sleep(Duration::from_millis(250)).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 #[tokio::test]
 async fn ssh_e2e() -> Result<()> {
     let host = std::env::var("SSH_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
@@ -382,8 +395,7 @@ async fn ssh_e2e() -> Result<()> {
     loop {
         match run_tests(&host, port, &user, &password).await {
             Ok(()) => {
-                assert_log_events(&log_path)?;
-                return Ok(());
+                return wait_for_log_events(&log_path, deadline).await;
             }
             Err(error) if tokio::time::Instant::now() < deadline => {
                 eprintln!("E2E startup retry: {error:#}");
