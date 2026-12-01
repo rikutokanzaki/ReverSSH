@@ -151,7 +151,9 @@ impl server::Handler for ProxyServer {
 
             let logger = self.context.session_manager.get_logger();
             let logger_guard = logger.lock().await;
+            let mode = self.context.mode_resolver.current_mode_name();
             logger_guard.log_auth_event(&AuthLogEvent {
+                mode: &mode,
                 session_id,
                 src_ip: &src_ip,
                 src_port,
@@ -189,7 +191,9 @@ impl server::Handler for ProxyServer {
         };
         let logger = self.context.session_manager.get_logger();
         let logger_guard = logger.lock().await;
+        let mode = self.context.mode_resolver.current_mode_name();
         logger_guard.log_auth_event(&AuthLogEvent {
+            mode: &mode,
             session_id,
             src_ip: &src_ip,
             src_port,

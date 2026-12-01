@@ -75,8 +75,10 @@ impl ProxyServer {
         let (src_ip, src_port) = self.client_address();
         let logger = self.context.session_manager.get_logger();
         let logger_guard = logger.lock().await;
+        let mode = self.context.mode_resolver.current_mode_name();
 
         logger_guard.log_command_event(&CommandLogEvent {
+            mode: &mode,
             session_id: audit.session_id,
             command_id: &command_id,
             src_ip: &src_ip,
@@ -131,7 +133,9 @@ impl ProxyServer {
         let (src_ip, src_port) = self.client_address();
         let logger = self.context.session_manager.get_logger();
         let logger_guard = logger.lock().await;
+        let mode = self.context.mode_resolver.current_mode_name();
         logger_guard.log_session_close(
+            &mode,
             session_id,
             &src_ip,
             src_port,

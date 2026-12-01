@@ -50,6 +50,11 @@ impl ModeResolver {
         self.profile_name_at(unix_seconds(), schedule)
     }
 
+    pub(crate) fn current_mode_name(&self) -> String {
+        self.current_profile_name()
+            .unwrap_or_else(|| "legacy".to_string())
+    }
+
     pub(crate) fn profile_name_at(
         &self,
         timestamp: i64,

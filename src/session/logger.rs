@@ -8,6 +8,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 pub(crate) struct CommandLogEvent<'a> {
+    pub(crate) mode: &'a str,
     pub(crate) session_id: &'a str,
     pub(crate) command_id: &'a str,
     pub(crate) src_ip: &'a str,
@@ -30,6 +31,7 @@ pub(crate) struct CommandLogEvent<'a> {
 }
 
 pub(crate) struct AuthLogEvent<'a> {
+    pub(crate) mode: &'a str,
     pub(crate) session_id: &'a str,
     pub(crate) src_ip: &'a str,
     pub(crate) src_port: u16,
@@ -47,6 +49,7 @@ struct AuthLogEntry<'a> {
     #[serde(rename = "type")]
     event_type: &'a str,
     eventid: &'a str,
+    mode: &'a str,
     session_id: &'a str,
     src_ip: &'a str,
     src_port: u16,
@@ -65,6 +68,7 @@ struct CommandLogEntry<'a> {
     #[serde(rename = "type")]
     event_type: &'a str,
     eventid: &'a str,
+    mode: &'a str,
     session_id: &'a str,
     command_id: &'a str,
     src_ip: &'a str,
@@ -93,6 +97,7 @@ struct SessionCloseLogEntry<'a> {
     #[serde(rename = "type")]
     event_type: &'a str,
     eventid: &'a str,
+    mode: &'a str,
     session_id: &'a str,
     src_ip: &'a str,
     src_port: u16,
@@ -123,6 +128,7 @@ impl SessionLogger {
             timestamp: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             event_type: "ReverSSH",
             eventid: "reverssh.login.attempt",
+            mode: event.mode,
             session_id: event.session_id,
             src_ip: event.src_ip,
             src_port: event.src_port,
@@ -147,6 +153,7 @@ impl SessionLogger {
                 .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             event_type: "ReverSSH",
             eventid: "reverssh.command.input",
+            mode: event.mode,
             session_id: event.session_id,
             command_id: event.command_id,
             src_ip: event.src_ip,
@@ -180,6 +187,7 @@ impl SessionLogger {
 
     pub(crate) fn log_session_close(
         &self,
+        mode: &str,
         session_id: &str,
         src_ip: &str,
         src_port: u16,
@@ -191,6 +199,7 @@ impl SessionLogger {
             timestamp: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             event_type: "ReverSSH",
             eventid: "reverssh.session.close",
+            mode,
             session_id,
             src_ip,
             src_port,
