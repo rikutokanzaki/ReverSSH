@@ -23,6 +23,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
+      - name: Prepare E2E log directory
+        run: sudo install -d -o 999 -g 999 -m 0755 tests/log/reverssh
+
       - name: Run SSH/PTY E2E tests
         run: >-
           docker compose

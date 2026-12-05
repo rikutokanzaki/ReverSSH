@@ -3,6 +3,10 @@ use russh::client::{self, AuthResult, Handle, Msg as ClientMsg};
 use russh::{Channel, ChannelMsg};
 use std::sync::Arc;
 use std::time::Duration;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 use tokio::time::{sleep, timeout};
 
 struct TestClient;
@@ -339,6 +343,40 @@ fn assert_output(output: &[u8], expected: &str) -> Result<()> {
     Ok(())
 }
 
+fn assert_log_events(path: &Path) -> Result<()> {
+    let log = fs::read_to_string(path)
+        .with_context(|| format!("failed to read ReverSSH log at {}", path.display()))?;
+
+    for event in [
+        "reverssh.login.attempt",
+        "reverssh.command.input",
+        "reverssh.session.close",
+    ] {
+        if !log.contains(event) {
+            bail!("expected {event:?} in ReverSSH log {}", path.display());
+        }
+    }
+
+    if !log.contains("\"username\":\"root\"") {
+        bail!("expected the authenticated test user in ReverSSH log");
+    }
+
+    Ok(())
+}
+
+async fn wait_for_log_events(path: &Path, deadline: tokio::time::Instant) -> Result<()> {
+    loop {
+        match assert_log_events(path) {
+            Ok(()) => return Ok(()),
+            Err(error) if tokio::time::Instant::now() < deadline => {
+                eprintln!("E2E log startup retry: {error:#}");
+                sleep(Duration::from_millis(250)).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 #[tokio::test]
 async fn ssh_e2e() -> Result<()> {
     let host = std::env::var("SSH_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
@@ -347,6 +385,9 @@ async fn ssh_e2e() -> Result<()> {
         .parse::<u16>()?;
     let user = std::env::var("SSH_USER").unwrap_or_else(|_| "root".to_string());
     let password = std::env::var("SSH_PASSWORD").unwrap_or_else(|_| "test-password".to_string());
+    let log_path = std::env::var("LOG_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/var/log/reverssh/reverssh.log"));
 
     TestSession::assert_password_rejected(&host, port, &user, "rejected-password").await?;
 
@@ -354,7 +395,7 @@ async fn ssh_e2e() -> Result<()> {
     loop {
         match run_tests(&host, port, &user, &password).await {
             Ok(()) => {
-                return Ok(());
+                return wait_for_log_events(&log_path, deadline).await;
             }
             Err(error) if tokio::time::Instant::now() < deadline => {
                 eprintln!("E2E startup retry: {error:#}");

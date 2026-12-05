@@ -42,3 +42,13 @@ jobs:
 
       - name: Docker build
         run: docker build --file docker/Dockerfile --tag reverssh:ci .
+
+      - name: Prepare E2E log directory
+        run: sudo install -d -o 999 -g 999 -m 0755 tests/log/reverssh
+
+      - name: E2E test with bind-mounted logs
+        run: docker compose -f tests/compose/docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from e2e
+
+      - name: Clean up E2E containers
+        if: always()
+        run: docker compose -f tests/compose/docker-compose.test.yml down --volumes --remove-orphans
