@@ -6,7 +6,8 @@ on:
       - main
       - develop
   schedule:
-    - cron: "0 0 * * *"
+    - cron: "0 2 * * *"
+      timezone: "Asia/Tokyo"
 
 permissions:
   contents: read
