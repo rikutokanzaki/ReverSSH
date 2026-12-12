@@ -12,7 +12,7 @@ COPY src ./src
 
 RUN cargo build --locked --release
 
-FROM ubuntu:25.10
+FROM ubuntu:26.04
 
 ARG REVERSSH_UID=999
 ARG REVERSSH_GID=999
