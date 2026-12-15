@@ -92,6 +92,7 @@ impl ProxyServer {
                 CommandEndReason::Prompt => "prompt",
                 CommandEndReason::ExitStatus => "exit_status",
                 CommandEndReason::Eof => "eof",
+                CommandEndReason::ChannelClosed => "channel_closed",
                 CommandEndReason::Timeout => "timeout",
             },
             backend_response_raw: raw_response.as_deref(),
@@ -121,10 +122,7 @@ impl ProxyServer {
         };
         let session_data = session_lock.read().await;
         let username = session_data.username.clone();
-        let duration_secs = Utc::now()
-            .signed_duration_since(session_data.started_at)
-            .num_milliseconds() as f64
-            / 1000.0;
+        let duration_secs = session_data.started_at.elapsed().as_secs_f64();
 
         drop(session_data);
 

@@ -1,10 +1,10 @@
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
 use log::{debug, info, warn};
 use russh::ChannelId;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 use tokio::sync::RwLock;
 
 use crate::client::handler::Client;
@@ -17,7 +17,7 @@ pub(crate) type SessionId = String;
 pub struct SessionData {
     pub username: String,
     pub client_channel: ChannelId,
-    pub started_at: DateTime<Utc>,
+    pub started_at: Instant,
     pub backend: Option<Arc<Client>>,
     pub terminal_state: TerminalState,
 }
@@ -45,7 +45,7 @@ impl SessionManager {
         let session_data = SessionData {
             username: username.clone(),
             client_channel,
-            started_at: Utc::now(),
+            started_at: Instant::now(),
             backend: None,
             terminal_state: TerminalState::new(),
         };

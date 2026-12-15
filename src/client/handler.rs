@@ -29,6 +29,7 @@ pub(crate) enum CommandEndReason {
     Prompt,
     ExitStatus,
     Eof,
+    ChannelClosed,
     Timeout,
 }
 
@@ -214,9 +215,7 @@ impl Client {
         let mut first_response_latency: Option<i64> = None;
         let mut first_response_timestamp: Option<DateTime<Utc>> = None;
 
-        let mut end_reason = CommandEndReason::Timeout;
-
-        loop {
+        let end_reason = loop {
             match timeout(read_timeout, channel.wait()).await {
                 Ok(Some(msg)) => match msg {
                     ChannelMsg::Data { ref data } => {
@@ -232,31 +231,25 @@ impl Client {
                         }
 
                         if TerminalOutputParser::is_prompt(&output) {
-                            end_reason = CommandEndReason::Prompt;
-                            break;
+                            break CommandEndReason::Prompt;
                         }
                     }
                     ChannelMsg::Eof => {
-                        end_reason = CommandEndReason::Eof;
-                        break;
+                        break CommandEndReason::Eof;
                     }
                     ChannelMsg::ExitStatus { exit_status } => {
                         warn!("Exit status: {}", exit_status);
-                        end_reason = CommandEndReason::ExitStatus;
-                        break;
+                        break CommandEndReason::ExitStatus;
                     }
                     _ => {}
                 },
-                Ok(None) => {
-                    break;
-                }
+                Ok(None) => break CommandEndReason::ChannelClosed,
                 Err(_) => {
                     warn!("Timeout");
-                    end_reason = CommandEndReason::Timeout;
-                    break;
+                    break CommandEndReason::Timeout;
                 }
             }
-        }
+        };
 
         let raw_output = output;
         let displayed_output = TerminalOutputParser::clean_output(&raw_output, cmd);
