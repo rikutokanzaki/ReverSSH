@@ -209,7 +209,7 @@ impl Client {
             .context("Failed to send command")?;
 
         let mut output = Vec::new();
-        let read_timeout = Duration::from_secs(300);
+        let read_timeout = Duration::from_secs(900);
 
         let mut first_response_latency: Option<i64> = None;
         let mut first_response_timestamp: Option<DateTime<Utc>> = None;
