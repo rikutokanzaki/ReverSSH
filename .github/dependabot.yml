@@ -61,7 +61,6 @@ updates:
     cooldown:
       default-days: 7
 
-
   - package-ecosystem: "docker"
     directory: "/tests/fixtures/backends/openssh"
     schedule:
