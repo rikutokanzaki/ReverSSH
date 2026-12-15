@@ -3,8 +3,8 @@ FROM rust:1.100-slim-bookworm AS builder
 WORKDIR /build
 
 RUN apt-get update && \
-  apt-get install -y --no-install-recommends pkg-config libssl-dev && \
   apt-get upgrade -y && \
+  apt-get install -y --no-install-recommends pkg-config libssl-dev && \
   rm -rf /var/lib/apt/lists/*
 
 COPY Cargo.toml Cargo.lock* rust-toolchain.toml ./
@@ -12,7 +12,7 @@ COPY src ./src
 
 RUN cargo build --locked --release
 
-FROM ubuntu:24.04
+FROM ubuntu:26.04
 
 ARG REVERSSH_UID=999
 ARG REVERSSH_GID=999
