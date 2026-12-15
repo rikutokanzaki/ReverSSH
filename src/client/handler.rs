@@ -26,9 +26,11 @@ impl russh_client::Handler for ClientHandler {
 
 #[derive(Debug, Clone)]
 pub(crate) enum CommandEndReason {
+    BackendError,
     Prompt,
     ExitStatus,
     Eof,
+    ChannelClosed,
     Timeout,
 }
 
@@ -38,8 +40,19 @@ pub(crate) struct CommandExecutionResult {
     pub(crate) cwd: Option<String>,
     pub(crate) first_response_timestamp: chrono::DateTime<Utc>,
     pub(crate) first_response_latency_ms: i64,
+    pub(crate) timing: CommandExecutionTiming,
     pub(crate) end_reason: CommandEndReason,
     pub(crate) prompt_returned: bool,
+}
+
+pub(crate) struct CommandExecutionTiming {
+    pub(crate) command_started_at: chrono::DateTime<Utc>,
+    pub(crate) backend_sent_at: chrono::DateTime<Utc>,
+    pub(crate) first_output_byte_at: Option<chrono::DateTime<Utc>>,
+    pub(crate) first_output_latency_ms: Option<i64>,
+    pub(crate) prompt_detected_at: Option<chrono::DateTime<Utc>>,
+    pub(crate) command_finished_at: chrono::DateTime<Utc>,
+    pub(crate) execution_duration_ms: i64,
 }
 
 pub struct Client {
@@ -201,26 +214,34 @@ impl Client {
 
         let cmd_with_newline = format!("{}\n", cmd.trim_end());
 
+        let command_started_at = Utc::now();
         let start = std::time::Instant::now();
 
         channel
             .data(cmd_with_newline.as_bytes())
             .await
             .context("Failed to send command")?;
+        let backend_sent_at = Utc::now();
 
         let mut output = Vec::new();
         let read_timeout = Duration::from_secs(300);
 
         let mut first_response_latency: Option<i64> = None;
         let mut first_response_timestamp: Option<DateTime<Utc>> = None;
+        let mut first_output_byte_at: Option<DateTime<Utc>> = None;
+        let mut first_output_latency_ms: Option<i64> = None;
+        let mut prompt_detected_at: Option<DateTime<Utc>> = None;
 
-        let mut end_reason = CommandEndReason::Timeout;
-
-        loop {
+        let end_reason = loop {
             match timeout(read_timeout, channel.wait()).await {
                 Ok(Some(msg)) => match msg {
                     ChannelMsg::Data { ref data } => {
                         output.extend_from_slice(data);
+
+                        if !data.is_empty() && first_output_byte_at.is_none() {
+                            first_output_byte_at = Some(Utc::now());
+                            first_output_latency_ms = Some(start.elapsed().as_millis() as i64);
+                        }
 
                         if first_response_latency.is_none() {
                             let displayed = TerminalOutputParser::clean_output(&output, cmd);
@@ -232,32 +253,29 @@ impl Client {
                         }
 
                         if TerminalOutputParser::is_prompt(&output) {
-                            end_reason = CommandEndReason::Prompt;
-                            break;
+                            prompt_detected_at = Some(Utc::now());
+                            break CommandEndReason::Prompt;
                         }
                     }
                     ChannelMsg::Eof => {
-                        end_reason = CommandEndReason::Eof;
-                        break;
+                        break CommandEndReason::Eof;
                     }
                     ChannelMsg::ExitStatus { exit_status } => {
                         warn!("Exit status: {}", exit_status);
-                        end_reason = CommandEndReason::ExitStatus;
-                        break;
+                        break CommandEndReason::ExitStatus;
                     }
                     _ => {}
                 },
-                Ok(None) => {
-                    break;
-                }
+                Ok(None) => break CommandEndReason::ChannelClosed,
                 Err(_) => {
                     warn!("Timeout");
-                    end_reason = CommandEndReason::Timeout;
-                    break;
+                    break CommandEndReason::Timeout;
                 }
             }
-        }
+        };
 
+        let command_finished_at = Utc::now();
+        let execution_duration_ms = start.elapsed().as_millis() as i64;
         let raw_output = output;
         let displayed_output = TerminalOutputParser::clean_output(&raw_output, cmd);
         let cwd = TerminalOutputParser::extract_cwd_from_prompt(&raw_output);
@@ -268,9 +286,17 @@ impl Client {
             raw_output,
             displayed_output,
             cwd,
-            first_response_timestamp: first_response_timestamp.unwrap_or(Utc::now()),
-            first_response_latency_ms: first_response_latency
-                .unwrap_or(start.elapsed().as_millis() as i64),
+            first_response_timestamp: first_response_timestamp.unwrap_or(command_finished_at),
+            first_response_latency_ms: first_response_latency.unwrap_or(execution_duration_ms),
+            timing: CommandExecutionTiming {
+                command_started_at,
+                backend_sent_at,
+                first_output_byte_at,
+                first_output_latency_ms,
+                prompt_detected_at,
+                command_finished_at,
+                execution_duration_ms,
+            },
             prompt_returned: matches!(end_reason, CommandEndReason::Prompt),
             end_reason,
         })

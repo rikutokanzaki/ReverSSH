@@ -11,6 +11,7 @@ use russh::{Channel, ChannelId, MethodSet};
 use uuid::Uuid;
 
 use crate::client::handler::{Client, CommandEndReason, CommandExecutionResult};
+use crate::proxy::audit::ConnectionLifecycle;
 use crate::proxy::authenticator::{Authentication, FileBasedAuthenticator};
 use crate::proxy::context::ProxyContext;
 use crate::session::logger::AuthLogEvent;
@@ -23,6 +24,7 @@ use crate::terminal::state::CmdInfo;
 pub struct ProxyServer {
     pub(super) context: Arc<ProxyContext>,
     pub(super) peer_addr: Option<SocketAddr>,
+    pub(super) lifecycle: Arc<ConnectionLifecycle>,
 
     pub(super) accept_any: bool,
     pub(super) authenticator: Option<Arc<FileBasedAuthenticator>>,
@@ -55,10 +57,12 @@ pub(crate) struct ProxyServerOptions {
 impl ProxyServer {
     pub fn new(context: Arc<ProxyContext>, options: ProxyServerOptions) -> Self {
         let renderer = Renderer::new();
+        let lifecycle = Arc::new(ConnectionLifecycle::new(context.clone(), options.peer_addr));
 
         Self {
             context: context.clone(),
             peer_addr: options.peer_addr,
+            lifecycle,
             accept_any: options.accept_any,
             authenticator: options.authenticator,
             motd: options.motd,
@@ -72,6 +76,10 @@ impl ProxyServer {
             reader: LineReader::new(context.config.server.history_size),
             renderer,
         }
+    }
+
+    pub(crate) fn connection_lifecycle(&self) -> Arc<ConnectionLifecycle> {
+        self.lifecycle.clone()
     }
 }
 
@@ -566,15 +574,6 @@ impl ProxyServer {
                 self.log_session_close(session_id, "Client requested exit", "exit_command")
                     .await;
 
-                if let Ok(backend) = self.context.session_manager.get_backend(session_id).await
-                    && let Err(e) = backend.close().await
-                {
-                    warn!(
-                        "Failed to close backend for session {} on exit: {:?}",
-                        session_id, e
-                    );
-                }
-
                 if let Err(e) = self
                     .context
                     .session_manager
@@ -628,10 +627,11 @@ impl ProxyServer {
                     backend_response_displayed: None,
                     backend_response_error: Some(error_message.as_str()),
                     cwd_override: None,
+                    timing: None,
                     response_timestamp: Utc::now(),
                     response_latency_ms: 0,
                     prompt_returned: false,
-                    end_reason: &CommandEndReason::ExitStatus,
+                    end_reason: &CommandEndReason::BackendError,
                 })
                 .await;
 
@@ -667,10 +667,11 @@ impl ProxyServer {
                     backend_response_displayed: None,
                     backend_response_error: Some(error_message.as_str()),
                     cwd_override: None,
+                    timing: None,
                     response_timestamp: Utc::now(),
                     response_latency_ms: 0,
                     prompt_returned: false,
-                    end_reason: &CommandEndReason::ExitStatus,
+                    end_reason: &CommandEndReason::BackendError,
                 })
                 .await;
 
@@ -732,6 +733,7 @@ impl ProxyServer {
             backend_response_displayed: Some(&result.displayed_output),
             backend_response_error: None,
             cwd_override: response_cwd.as_deref(),
+            timing: Some(&result.timing),
             response_timestamp: result.first_response_timestamp,
             response_latency_ms: result.first_response_latency_ms,
             prompt_returned: result.prompt_returned,
@@ -791,6 +793,24 @@ impl ProxyServer {
 
         self.session_id = Some(session_id.clone());
         self.session_created = true;
+        self.lifecycle.track_session(session_id.clone()).await;
+
+        let (src_ip, src_port) = self.client_address();
+        let active_sessions = self.context.session_manager.active_session_count().await;
+        let logger = self.context.session_manager.get_logger();
+        let logger_guard = logger.lock().await;
+        logger_guard.log_session_start(
+            &session_id,
+            &src_ip,
+            src_port,
+            &username,
+            match mode {
+                CommandExecutionMode::Shell => "shell",
+                CommandExecutionMode::Exec => "exec",
+            },
+            active_sessions,
+        );
+        drop(logger_guard);
 
         match mode {
             CommandExecutionMode::Shell => {
