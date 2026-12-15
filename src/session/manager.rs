@@ -66,6 +66,10 @@ impl SessionManager {
         sessions.get(session_id).cloned()
     }
 
+    pub(crate) async fn active_session_count(&self) -> usize {
+        self.sessions.read().await.len()
+    }
+
     pub async fn set_backend(&self, session_id: &str, backend: Arc<Client>) -> Result<()> {
         let session_lock = self
             .get_session(session_id)

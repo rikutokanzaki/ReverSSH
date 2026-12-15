@@ -349,11 +349,28 @@ fn assert_log_events(path: &Path) -> Result<()> {
 
     for event in [
         "reverssh.login.attempt",
+        "reverssh.session.start",
         "reverssh.command.input",
         "reverssh.session.close",
     ] {
         if !log.contains(event) {
             bail!("expected {event:?} in ReverSSH log {}", path.display());
+        }
+    }
+
+    for field in [
+        "\"backend_sent_at\":",
+        "\"first_output_byte_at\":",
+        "\"prompt_detected_at\":",
+        "\"execution_duration_ms\":",
+        "\"close_reason\":",
+        "\"duration_ms\":",
+    ] {
+        if !log.contains(field) {
+            bail!(
+                "expected lifecycle field {field:?} in ReverSSH log {}",
+                path.display()
+            );
         }
     }
 

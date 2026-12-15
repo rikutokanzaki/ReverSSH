@@ -66,9 +66,28 @@ pub async fn run_with_config(config: AppConfig) -> Result<()> {
     while let Ok((stream, client_addr)) = listener.accept().await {
         let config = Arc::clone(&ssh_config);
         let handler = server_factory.new_client(Some(client_addr));
+        let lifecycle = handler.connection_lifecycle();
 
         tokio::spawn(async move {
-            if let Err(e) = russh::server::run_stream(config, stream, handler).await {
+            let running_session = match russh::server::run_stream(config, stream, handler).await {
+                Ok(running_session) => running_session,
+                Err(error) => {
+                    let message = error.to_string();
+                    lifecycle
+                        .finish_connection(&message, "transport_error")
+                        .await;
+                    log::error!("SSH session error for {}: {:?}", client_addr, error);
+                    return;
+                }
+            };
+            let result = running_session.await;
+            let (message, close_reason) = match &result {
+                Ok(()) => ("SSH connection ended".to_string(), "connection_ended"),
+                Err(error) => (error.to_string(), "transport_error"),
+            };
+            lifecycle.finish_connection(&message, close_reason).await;
+
+            if let Err(e) = result {
                 log::error!("SSH session error for {}: {:?}", client_addr, e);
             }
         });
