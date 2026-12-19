@@ -246,8 +246,7 @@ def parse_verified_fix(value: str) -> tuple[str, str, str]:
     parts = value.split("|", maxsplit=2)
     if len(parts) != 3 or not all(parts):
         raise ValueError(
-            "Verified fixes must use the format "
-            "<image>|<cve>|<candidate-image>."
+            "Verified fixes must use the format <image>|<cve>|<candidate-image>."
         )
     return parts[0], parts[1], parts[2]
 
@@ -270,9 +269,7 @@ def write_findings(
             if finding["severity"] not in {"HIGH", "CRITICAL"}:
                 continue
 
-            transition = (
-                f" -> {finding['fixedVersion']}" if fixable else ""
-            )
+            transition = f" -> {finding['fixedVersion']}" if fixable else ""
             file.write(
                 f"- `{safe_markdown(finding['id'])}` in "
                 f"`{safe_markdown(finding['package'])}` "
@@ -361,12 +358,8 @@ def main() -> int:
             fixable, unfixable = parse_report(report)
             reports[image] = {
                 "image": image,
-                "fixable": [
-                    {**finding, "image": image} for finding in fixable
-                ],
-                "unfixable": [
-                    {**finding, "image": image} for finding in unfixable
-                ],
+                "fixable": [{**finding, "image": image} for finding in fixable],
+                "unfixable": [{**finding, "image": image} for finding in unfixable],
                 "sarif": report,
             }
             seen_images.add(image)
@@ -431,9 +424,7 @@ def main() -> int:
             )
 
             all_fixable = [
-                finding
-                for report in reports.values()
-                for finding in report["fixable"]
+                finding for report in reports.values() for finding in report["fixable"]
             ]
             all_unfixable = [
                 finding
@@ -481,7 +472,9 @@ def main() -> int:
                         file.write("\n")
                     file.write("```\n\n")
             else:
-                file.write("No Docker Scout base-image recommendations were collected.\n\n")
+                file.write(
+                    "No Docker Scout base-image recommendations were collected.\n\n"
+                )
             write_findings(
                 file,
                 "HIGH/CRITICAL vulnerabilities without a known fix",
