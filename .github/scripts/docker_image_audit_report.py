@@ -119,6 +119,36 @@ def parse_report(report: dict) -> list[dict]:
     return findings
 
 
+def parse_combined_report(report: dict) -> list[tuple[str, list[dict]]]:
+    if report.get("schemaVersion") != 1:
+        raise TypeError("Combined Docker report has an unsupported schema version.")
+
+    errors = report.get("errors", [])
+    if not isinstance(errors, list) or not all(
+        isinstance(error, str) for error in errors
+    ):
+        raise TypeError("Combined Docker report has an invalid errors list.")
+    if errors:
+        raise ValueError("; ".join(errors))
+
+    report_entries = report.get("reports")
+    if not isinstance(report_entries, list):
+        raise TypeError("Combined Docker report has no reports list.")
+
+    reports = []
+    for entry in report_entries:
+        if not isinstance(entry, dict):
+            raise TypeError("Combined Docker report contains an invalid entry.")
+
+        image = entry.get("image")
+        sarif_report = entry.get("sarif")
+        if not isinstance(image, str) or not isinstance(sarif_report, dict):
+            raise TypeError("Combined Docker report entry has invalid image or SARIF.")
+        reports.append((image, parse_report(sarif_report)))
+
+    return reports
+
+
 def safe_markdown(value: str) -> str:
     return value.replace("`", "'").replace("\r", " ").replace("\n", " ")
 
@@ -126,37 +156,35 @@ def safe_markdown(value: str) -> str:
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     parser = argparse.ArgumentParser()
-    parser.add_argument("--report-directory", type=Path, required=True)
-    parser.add_argument("--expected-reports", type=int, required=True)
+    parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--expected-images", type=int, required=True)
     parser.add_argument("--job-result", required=True)
     args = parser.parse_args()
 
-    report_paths = sorted(args.report_directory.glob("docker-audit-*.json"))
     errors = []
+    reports = []
+    docker_skipped = args.job_result == "skipped"
 
-    if len(report_paths) != args.expected_reports:
-        errors.append(
-            f"Expected {args.expected_reports} Docker Scout report(s), "
-            f"found {len(report_paths)}."
-        )
-    if args.job_result not in {"success", "skipped"}:
+    if docker_skipped:
+        if args.expected_images != 0:
+            errors.append("Docker audit was skipped but reports were expected.")
+    elif args.job_result != "success":
         errors.append(f"Docker image audit job finished with result {args.job_result}.")
 
-    docker_skipped = args.job_result == "skipped"
-    reports = []
-
-    for report_path in report_paths:
+    if not docker_skipped:
         try:
-            report = json.loads(report_path.read_text(encoding="utf-8"))
-
+            report = json.loads(args.report.read_text(encoding="utf-8"))
             if not isinstance(report, dict):
-                raise TypeError("Docker Scout report must be a JSON object.")
-
-            findings = parse_report(report)
-            image = report_path.stem.replace("docker-audit-", "", 1)
-            reports.append((image, findings))
+                raise TypeError("Combined Docker report must be a JSON object.")
+            reports = parse_combined_report(report)
         except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
-            errors.append(f"Unable to process {report_path.name}: {error}")
+            errors.append(f"Unable to process Docker audit report: {error}")
+
+        if len(reports) != args.expected_images:
+            errors.append(
+                f"Expected {args.expected_images} Docker image report(s), "
+                f"found {len(reports)}."
+            )
 
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_path:
@@ -165,6 +193,8 @@ def main() -> int:
 
             if docker_skipped:
                 file.write("Skipped for this event.\n\n")
+            elif not reports:
+                file.write("No Docker Scout reports were found.\n\n")
 
             for image, findings in reports:
                 file.write(f"### {image}\n\n")

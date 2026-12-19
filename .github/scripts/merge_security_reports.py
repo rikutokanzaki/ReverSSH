@@ -12,8 +12,7 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     parser = argparse.ArgumentParser()
     parser.add_argument("--cargo-report", type=Path, required=True)
-    parser.add_argument("--docker-report-directory", type=Path, required=True)
-    parser.add_argument("--expected-docker-reports", type=int, required=True)
+    parser.add_argument("--docker-report", type=Path, required=True)
     parser.add_argument("--cargo-job-result", required=True)
     parser.add_argument("--docker-job-result", required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -28,25 +27,14 @@ def main() -> int:
     except (OSError, json.JSONDecodeError, ValueError) as error:
         errors.append(f"Unable to read Cargo audit report: {error}")
 
-    docker_paths = sorted(
-        args.docker_report_directory.glob("docker-audit-*.json")
-    )
-    if len(docker_paths) != args.expected_docker_reports:
-        errors.append(
-            f"Expected {args.expected_docker_reports} Docker Scout report(s), "
-            f"found {len(docker_paths)}."
-        )
-
-    docker_reports = []
-    for report_path in docker_paths:
+    docker_report = None
+    if args.docker_job_result != "skipped":
         try:
-            report = json.loads(report_path.read_text(encoding="utf-8"))
-            if not isinstance(report, dict):
+            docker_report = json.loads(args.docker_report.read_text(encoding="utf-8"))
+            if not isinstance(docker_report, dict):
                 raise ValueError("Docker Scout report must be a JSON object.")
-            image = report_path.stem.replace("docker-audit-", "", 1)
-            docker_reports.append({"image": image, "report": report})
         except (OSError, json.JSONDecodeError, ValueError) as error:
-            errors.append(f"Unable to read {report_path.name}: {error}")
+            errors.append(f"Unable to read Docker Scout report: {error}")
 
     if args.cargo_job_result != "success":
         errors.append(f"Cargo audit job finished with result {args.cargo_job_result}.")
@@ -59,7 +47,7 @@ def main() -> int:
         json.dumps(
             {
                 "cargo": cargo_report,
-                "docker": docker_reports,
+                "docker": docker_report,
                 "docker_skipped": args.docker_job_result == "skipped",
                 "errors": errors,
             },

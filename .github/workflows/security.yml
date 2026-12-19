@@ -50,24 +50,10 @@ jobs:
   docker-image-audit:
     name: Docker image audit
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
-
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: reverssh
-            file: ./docker/Dockerfile
-            context: .
-          - name: e2e
-            file: ./tests/e2e/Dockerfile
-            context: .
-          - name: openssh
-            file: ./tests/fixtures/backends/openssh/Dockerfile
-            context: ./tests/fixtures/backends/openssh
 
     steps:
       - name: Checkout
@@ -82,32 +68,81 @@ jobs:
       - name: Setup Docker Buildx
         uses: docker/setup-buildx-action@v4
 
-      - name: Build Docker image
+      - name: Build ReverSSH image
         uses: docker/build-push-action@v7
         with:
-          context: ${{ matrix.context }}
-          file: ${{ matrix.file }}
+          context: .
+          file: ./docker/Dockerfile
           load: true
           push: false
           pull: true
-          tags: audit/${{ matrix.name }}:latest
+          tags: audit/reverssh:latest
 
-      - name: Run Docker Scout
+      - name: Scan ReverSSH image
         uses: docker/scout-action@v1
         with:
           command: cves
-          image: local://audit/${{ matrix.name }}:latest
+          image: local://audit/reverssh:latest
           only-fixed: true
-          sarif-file: docker-audit-${{ matrix.name }}.json
+          sarif-file: docker-audit-reverssh.json
           summary: false
           write-comment: false
+
+      - name: Build E2E image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./tests/e2e/Dockerfile
+          load: true
+          push: false
+          pull: true
+          tags: audit/e2e:latest
+
+      - name: Scan E2E image
+        uses: docker/scout-action@v1
+        with:
+          command: cves
+          image: local://audit/e2e:latest
+          only-fixed: true
+          sarif-file: docker-audit-e2e.json
+          summary: false
+          write-comment: false
+
+      - name: Build OpenSSH image
+        uses: docker/build-push-action@v7
+        with:
+          context: ./tests/fixtures/backends/openssh
+          file: ./tests/fixtures/backends/openssh/Dockerfile
+          load: true
+          push: false
+          pull: true
+          tags: audit/openssh:latest
+
+      - name: Scan OpenSSH image
+        uses: docker/scout-action@v1
+        with:
+          command: cves
+          image: local://audit/openssh:latest
+          only-fixed: true
+          sarif-file: docker-audit-openssh.json
+          summary: false
+          write-comment: false
+
+      - name: Combine Docker image reports
+        if: always()
+        run: >-
+          python3 .github/scripts/combine_docker_reports.py
+          --report docker-audit-reverssh.json
+          --report docker-audit-e2e.json
+          --report docker-audit-openssh.json
+          --output docker-audit-report.json
 
       - name: Upload Docker audit report
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: docker-audit-report-${{ matrix.name }}
-          path: docker-audit-${{ matrix.name }}.json
+          name: docker-audit-report
+          path: docker-audit-report.json
           if-no-files-found: warn
 
   security-report:
@@ -118,7 +153,7 @@ jobs:
       - docker-image-audit
     if: always()
     env:
-      EXPECTED_DOCKER_REPORTS: ${{ needs.docker-image-audit.result == 'skipped' && '0' || '3' }}
+      EXPECTED_DOCKER_IMAGES: ${{ needs.docker-image-audit.result == 'skipped' && '0' || '3' }}
 
     steps:
       - name: Checkout
@@ -136,9 +171,8 @@ jobs:
         uses: actions/download-artifact@v7
         continue-on-error: true
         with:
-          pattern: docker-audit-report-*
+          name: docker-audit-report
           path: reports/docker
-          merge-multiple: true
 
       - name: Process Cargo audit report
         id: cargo-report
@@ -152,8 +186,8 @@ jobs:
         continue-on-error: true
         run: >-
           python3 .github/scripts/docker_image_audit_report.py
-          --report-directory reports/docker
-          --expected-reports "$EXPECTED_DOCKER_REPORTS"
+          --report reports/docker/docker-audit-report.json
+          --expected-images "$EXPECTED_DOCKER_IMAGES"
           --job-result '${{ needs.docker-image-audit.result }}'
 
       - name: Merge Cargo and Docker JSON reports
@@ -163,8 +197,7 @@ jobs:
         run: >-
           python3 .github/scripts/merge_security_reports.py
           --cargo-report reports/cargo/audit-report.json
-          --docker-report-directory reports/docker
-          --expected-docker-reports "$EXPECTED_DOCKER_REPORTS"
+          --docker-report reports/docker/docker-audit-report.json
           --cargo-job-result '${{ needs.cargo-audit.result }}'
           --docker-job-result '${{ needs.docker-image-audit.result }}'
           --output security-audit-report.json
