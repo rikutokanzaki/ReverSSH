@@ -40,6 +40,10 @@ jobs:
         continue-on-error: true
         run: cargo audit --json > audit-report.json
 
+      - name: Process Cargo audit report
+        if: always()
+        run: python3 .github/scripts/cargo_audit_report.py --report audit-report.json
+
       - name: Upload cargo audit report
         if: always()
         uses: actions/upload-artifact@v7
@@ -128,13 +132,14 @@ jobs:
           summary: false
           write-comment: false
 
-      - name: Combine Docker image reports
+      - name: Process and combine Docker audit reports
         if: always()
         run: >-
-          python3 .github/scripts/combine_docker_reports.py
+          python3 .github/scripts/docker_image_audit_report.py
           --report docker-audit-reverssh.json
           --report docker-audit-e2e.json
           --report docker-audit-openssh.json
+          --expected-images 3
           --output docker-audit-report.json
 
       - name: Upload Docker audit report
@@ -144,86 +149,3 @@ jobs:
           name: docker-audit-report
           path: docker-audit-report.json
           if-no-files-found: warn
-
-  security-report:
-    name: Combined security report
-    runs-on: ubuntu-latest
-    needs:
-      - cargo-audit
-      - docker-image-audit
-    if: always()
-    env:
-      EXPECTED_DOCKER_IMAGES: ${{ needs.docker-image-audit.result == 'skipped' && '0' || '3' }}
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Download Cargo audit report
-        uses: actions/download-artifact@v7
-        continue-on-error: true
-        with:
-          name: cargo-audit-report
-          path: reports/cargo
-
-      - name: Download Docker audit reports
-        if: needs.docker-image-audit.result != 'skipped'
-        uses: actions/download-artifact@v7
-        continue-on-error: true
-        with:
-          name: docker-audit-report
-          path: reports/docker
-
-      - name: Process Cargo audit report
-        id: cargo-report
-        if: always()
-        continue-on-error: true
-        run: python3 .github/scripts/cargo_audit_report.py --report reports/cargo/audit-report.json
-
-      - name: Process Docker audit reports
-        id: docker-report
-        if: always()
-        continue-on-error: true
-        run: >-
-          python3 .github/scripts/docker_image_audit_report.py
-          --report reports/docker/docker-audit-report.json
-          --expected-images "$EXPECTED_DOCKER_IMAGES"
-          --job-result '${{ needs.docker-image-audit.result }}'
-
-      - name: Merge Cargo and Docker JSON reports
-        id: merge-report
-        if: always()
-        continue-on-error: true
-        run: >-
-          python3 .github/scripts/merge_security_reports.py
-          --cargo-report reports/cargo/audit-report.json
-          --docker-report reports/docker/docker-audit-report.json
-          --cargo-job-result '${{ needs.cargo-audit.result }}'
-          --docker-job-result '${{ needs.docker-image-audit.result }}'
-          --output security-audit-report.json
-
-      - name: Upload combined security report
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: security-audit-report
-          path: security-audit-report.json
-          if-no-files-found: warn
-
-      - name: Fail if audit processing failed
-        if: always()
-        env:
-          CARGO_REPORT_OUTCOME: ${{ steps.cargo-report.outcome }}
-          DOCKER_REPORT_OUTCOME: ${{ steps.docker-report.outcome }}
-          MERGE_REPORT_OUTCOME: ${{ steps.merge-report.outcome }}
-          CARGO_JOB_RESULT: ${{ needs.cargo-audit.result }}
-          DOCKER_JOB_RESULT: ${{ needs.docker-image-audit.result }}
-        run: |
-          if [[ "$CARGO_REPORT_OUTCOME" != "success" ||
-                "$DOCKER_REPORT_OUTCOME" != "success" ||
-                "$MERGE_REPORT_OUTCOME" != "success" ||
-                "$CARGO_JOB_RESULT" != "success" ||
-                ( "$DOCKER_JOB_RESULT" != "success" && "$DOCKER_JOB_RESULT" != "skipped" ) ]]; then
-            echo "One or more security audit or report steps failed."
-            exit 1
-          fi
