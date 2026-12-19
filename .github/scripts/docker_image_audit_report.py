@@ -242,6 +242,16 @@ def parse_image_source(value: str) -> tuple[str, str, str]:
     return parts[0], parts[1], parts[2]
 
 
+def parse_verified_fix(value: str) -> tuple[str, str, str]:
+    parts = value.split("|", maxsplit=2)
+    if len(parts) != 3 or not all(parts):
+        raise ValueError(
+            "Verified fixes must use the format "
+            "<image>|<cve>|<candidate-image>."
+        )
+    return parts[0], parts[1], parts[2]
+
+
 def write_findings(
     file,
     heading: str,
@@ -285,6 +295,22 @@ def main() -> int:
     parser.add_argument("--report", type=Path, action="append", required=True)
     parser.add_argument("--expected-image", action="append", required=True)
     parser.add_argument("--image-source", action="append", required=True)
+    parser.add_argument(
+        "--verified-fix",
+        action="append",
+        default=[],
+        help=(
+            "A remediation verified by building and scanning a candidate image, "
+            "in the form <image>|<cve>|<candidate-image>."
+        ),
+    )
+    parser.add_argument(
+        "--recommendation",
+        action="append",
+        type=Path,
+        default=[],
+        help="Docker Scout base-image recommendation report to include.",
+    )
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
 
@@ -304,6 +330,19 @@ def main() -> int:
         errors.append("Expected image names must be unique.")
     if expected_images != set(image_sources):
         errors.append("Image sources must match the expected images.")
+
+    verified_fixes = {}
+    for value in args.verified_fix:
+        try:
+            image, cve, candidate = parse_verified_fix(value)
+            if image not in expected_images:
+                raise ValueError(f"Unexpected image name in verified fix: {image}.")
+            key = (image, cve)
+            if key in verified_fixes:
+                raise ValueError(f"Duplicate verified fix for {image}/{cve}.")
+            verified_fixes[key] = candidate
+        except ValueError as error:
+            errors.append(str(error))
 
     reports = {}
 
@@ -340,11 +379,39 @@ def main() -> int:
             f"Missing Docker image report(s) for: {', '.join(sorted(missing_images))}."
         )
 
+    recommendations = []
+    for recommendation_path in args.recommendation:
+        try:
+            recommendations.append(
+                {
+                    "path": str(recommendation_path),
+                    "available": True,
+                    "content": recommendation_path.read_text(encoding="utf-8"),
+                }
+            )
+        except OSError:
+            recommendations.append(
+                {
+                    "path": str(recommendation_path),
+                    "available": False,
+                    "content": "",
+                }
+            )
+
     args.output.write_text(
         json.dumps(
             {
                 "schemaVersion": 1,
                 "reports": list(reports.values()),
+                "verifiedFixes": [
+                    {
+                        "image": image,
+                        "id": cve,
+                        "candidateImage": candidate,
+                    }
+                    for (image, cve), candidate in sorted(verified_fixes.items())
+                ],
+                "baseImageRecommendations": recommendations,
                 "errors": errors,
             },
             separators=(",", ":"),
@@ -358,7 +425,9 @@ def main() -> int:
         with open(summary_path, "a", encoding="utf-8") as file:
             file.write("## Docker image audit\n\n")
             file.write(
-                "Docker Scout scans the final image built from every tracked Dockerfile.\n\n"
+                "Docker Scout scans the final image built from every tracked Dockerfile. "
+                "A Scout fixed version alone is not treated as a verified Dockerfile "
+                "remediation.\n\n"
             )
 
             all_fixable = [
@@ -373,11 +442,46 @@ def main() -> int:
             ]
             write_findings(
                 file,
-                "Fixable HIGH/CRITICAL vulnerabilities (CI gate)",
+                "HIGH/CRITICAL vulnerabilities with a package-level fix",
                 all_fixable,
                 image_sources,
                 True,
             )
+
+            verified_findings = [
+                finding
+                for finding in all_fixable
+                if (finding["image"], finding["id"]) in verified_fixes
+            ]
+            file.write("### Verified Dockerfile remediations (CI gate)\n\n")
+            if verified_findings:
+                for finding in verified_findings:
+                    candidate = verified_fixes[(finding["image"], finding["id"])]
+                    file.write(
+                        f"- `{safe_markdown(finding['id'])}` in "
+                        f"`{safe_markdown(finding['package'])}`: verified candidate "
+                        f"`{safe_markdown(candidate)}`\n"
+                    )
+            else:
+                file.write("No verified Dockerfile remediations were provided.\n")
+            file.write("\n")
+
+            file.write("### Docker Scout base-image recommendations\n\n")
+            available_recommendations = [
+                recommendation
+                for recommendation in recommendations
+                if recommendation["available"]
+            ]
+            if available_recommendations:
+                for recommendation in available_recommendations:
+                    file.write(f"#### {safe_markdown(recommendation['path'])}\n\n")
+                    file.write("```text\n")
+                    file.write(safe_markdown(recommendation["content"]))
+                    if not recommendation["content"].endswith("\n"):
+                        file.write("\n")
+                    file.write("```\n\n")
+            else:
+                file.write("No Docker Scout base-image recommendations were collected.\n\n")
             write_findings(
                 file,
                 "HIGH/CRITICAL vulnerabilities without a known fix",
@@ -399,11 +503,21 @@ def main() -> int:
         finding["severity"] in {"HIGH", "CRITICAL"}
         for report in reports.values()
         for finding in report["fixable"]
+        if (finding["image"], finding["id"]) in verified_fixes
     ):
-        LOGGER.error("Fixable Docker image vulnerabilities were found.")
+        LOGGER.error("Verified Dockerfile remediations are still vulnerable.")
         return 1
 
-    LOGGER.info("No fixable Docker image vulnerabilities were found.")
+    if any(
+        finding["severity"] in {"HIGH", "CRITICAL"}
+        for report in reports.values()
+        for finding in report["fixable"]
+    ):
+        LOGGER.warning(
+            "Package-level fixes exist, but no Dockerfile remediation was verified."
+        )
+    else:
+        LOGGER.info("No fixable Docker image vulnerabilities were found.")
     return 0
 
 
