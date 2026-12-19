@@ -1,6 +1,3 @@
-#!/usr/bin/env python3
-"""Generate the Docker audit summary and enforce the runtime image gate."""
-
 from __future__ import annotations
 
 import argparse
@@ -12,197 +9,192 @@ from pathlib import Path
 LOGGER = logging.getLogger("docker-image-audit-report")
 
 
-def load_manifest(report_directory: Path) -> dict[str, dict]:
-    manifest_path = report_directory / "scan-manifest.json"
-    if not manifest_path.exists():
-        return {}
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    return {entry["report"]: entry for entry in manifest}
+def sarif_severity(result: dict, rule: dict) -> str:
+    result_properties = result.get("properties")
+    if not isinstance(result_properties, dict):
+        result_properties = {}
 
+    rule_properties = rule.get("properties")
+    if not isinstance(rule_properties, dict):
+        rule_properties = {}
 
-def aggregate(findings: list[tuple]) -> list[tuple]:
-    grouped = {}
-    for vuln_id, package, installed, fixed, source in findings:
-        key = (vuln_id, package, installed, fixed)
-        grouped.setdefault(key, set()).add(source)
-    return [(*key, sorted(sources)) for key, sources in sorted(grouped.items())]
-
-
-def collect_findings(
-    report_directory: Path,
-) -> tuple[list[tuple], list[tuple], list[tuple], list[tuple], list[dict]]:
-    runtime_fixable = []
-    builder_fixable = []
-    runtime_unfixable = []
-    builder_unfixable = []
-    config_findings = []
-    manifest = load_manifest(report_directory)
-
-    for report_path, source in manifest.items():
-        if source.get("type", "image") != "image":
-            continue
-        path = Path(report_path)
-
-        if not path.exists():
-            LOGGER.warning("Trivy report listed in manifest is missing: %s", path)
-            continue
-
-        report = json.loads(path.read_text(encoding="utf-8"))
-        source_label = (
-            f"{source.get('dockerfile', path)}"
-            f" [{source.get('scope', source.get('stage', 'unknown'))}]"
-            f"/{source.get('stage', 'unknown')}"
-            f" ({source.get('image', 'unknown')})"
-        )
-        blocking = source.get("blocking", not source.get("is_builder", False))
-
-        for result in report.get("Results", []):
-            for finding in result.get("Vulnerabilities") or []:
-                item = (
-                    finding.get("VulnerabilityID", "unknown"),
-                    finding.get("PkgName", "unknown"),
-                    finding.get("InstalledVersion", "unknown"),
-                    finding.get("FixedVersion") or "",
-                    source_label,
-                )
-                if item[3]:
-                    (runtime_fixable if blocking else builder_fixable).append(item)
-                else:
-                    (runtime_unfixable if blocking else builder_unfixable).append(item)
-
-    for path in report_directory.glob("*.config.json"):
-        report = json.loads(path.read_text(encoding="utf-8"))
-        source = manifest.get(str(path), {})
-        ignored_ids = set()
-
-        if source.get("dockerfile") == "tests/fixtures/backends/openssh/Dockerfile":
-            ignored_ids.update({"DS-0002", "AVD-DS-0002"})
-
-        for result in report.get("Results", []):
-            config_findings.extend(
-                finding
-                for finding in result.get("Misconfigurations") or []
-                if finding.get("ID") not in ignored_ids
-            )
-
-    return (
-        aggregate(runtime_fixable),
-        aggregate(builder_fixable),
-        aggregate(runtime_unfixable),
-        aggregate(builder_unfixable),
-        config_findings,
+    severity = result_properties.get(
+        "security-severity", rule_properties.get("security-severity")
     )
+    if severity is None:
+        severity = result_properties.get("severity", rule_properties.get("severity"))
+
+    if isinstance(severity, str):
+        severity_label = severity.strip().upper()
+        if severity_label in {"CRITICAL", "HIGH", "MEDIUM", "LOW"}:
+            return severity_label
+        try:
+            score = float(severity)
+        except ValueError:
+            return "UNKNOWN"
+    elif isinstance(severity, (int, float)) and not isinstance(severity, bool):
+        score = float(severity)
+    else:
+        return "UNKNOWN"
+
+    if score >= 9:
+        return "CRITICAL"
+    if score >= 7:
+        return "HIGH"
+    if score >= 4:
+        return "MEDIUM"
+    if score > 0:
+        return "LOW"
+
+    return "UNKNOWN"
 
 
-def write_group(file, title: str, findings: list[tuple], fixed: bool) -> None:
-    if not findings:
-        return
-    file.write(f"### {title}\n")
+def parse_report(report: dict) -> list[dict]:
+    if report.get("version") != "2.1.0":
+        raise TypeError("Docker Scout report is not a SARIF 2.1.0 document.")
 
-    for vuln_id, package, installed, version, sources in findings:
-        transition = f" -> {version}" if fixed else ""
-        file.write(f"- `{vuln_id}` in `{package}` ({installed}{transition})\n")
-        file.write(f"  - {', '.join(sources)}\n")
-    file.write("\n")
+    runs = report.get("runs")
+    if not isinstance(runs, list):
+        raise TypeError("Docker Scout SARIF report has no runs list.")
 
+    findings = []
+    for run in runs:
+        if not isinstance(run, dict):
+            raise TypeError("Docker Scout SARIF report contains an invalid run.")
 
-def write_summary(
-    runtime_fixable: list[tuple],
-    builder_fixable: list[tuple],
-    runtime_unfixable: list[tuple],
-    builder_unfixable: list[tuple],
-    config_findings: list[dict],
-) -> None:
-    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-    if not summary_path:
-        return
+        tool = run.get("tool")
+        driver = tool.get("driver") if isinstance(tool, dict) else None
+        rules = driver.get("rules", []) if isinstance(driver, dict) else []
+        results = run.get("results", [])
 
-    with open(summary_path, "a", encoding="utf-8") as file:
-        file.write("## Docker image audit\n\n")
-        file.write(
-            "Trivy scans the final image built from every tracked Dockerfile.\n\n"
-        )
-        write_group(
-            file,
-            "Fixable HIGH/CRITICAL vulnerabilities (CI gate)",
-            runtime_fixable,
-            True,
-        )
-        write_group(
-            file,
-            "Fixable HIGH/CRITICAL vulnerabilities in builder stages (informational)",
-            builder_fixable,
-            True,
-        )
-        write_group(
-            file,
-            "HIGH/CRITICAL vulnerabilities without a known fix",
-            runtime_unfixable,
-            False,
-        )
-        write_group(
-            file,
-            "Unfixed HIGH/CRITICAL vulnerabilities in builder stages (informational)",
-            builder_unfixable,
-            False,
-        )
-        if config_findings:
-            file.write(
-                f"### Dockerfile findings (informational: {len(config_findings)})\n\n"
+        if not isinstance(rules, list) or not isinstance(results, list):
+            raise TypeError(
+                "Docker Scout SARIF report contains invalid rules or results."
             )
-            file.writelines(
-                f"- `{finding.get('ID', 'unknown')}`: {finding.get('Title', 'unknown')}\n"
-                for finding in config_findings
+
+        rules_by_id = {}
+        for rule in rules:
+            if not isinstance(rule, dict):
+                raise TypeError("Docker Scout SARIF report contains an invalid rule.")
+            if isinstance(rule.get("id"), str):
+                rules_by_id[rule["id"]] = rule
+
+        for result in results:
+            if not isinstance(result, dict):
+                raise TypeError("Docker Scout SARIF report contains an invalid result.")
+
+            rule_id = result.get("ruleId")
+            rule = rules_by_id.get(rule_id, {}) if isinstance(rule_id, str) else {}
+            rule_index = result.get("ruleIndex")
+
+            if (
+                not rule
+                and isinstance(rule_index, int)
+                and not isinstance(rule_index, bool)
+                and 0 <= rule_index < len(rules)
+            ):
+                rule = rules[rule_index]
+                rule_id = rule.get("id", rule_id)
+
+            if not isinstance(rule_id, str):
+                raise TypeError("Docker Scout SARIF result has no rule ID.")
+
+            message = result.get("message", {})
+
+            if not isinstance(message, dict):
+                raise TypeError("Docker Scout SARIF result has an invalid message.")
+
+            description = message.get("text") or message.get("markdown") or rule_id
+            if not isinstance(description, str):
+                description = rule_id
+
+            findings.append(
+                {
+                    "id": rule_id,
+                    "severity": sarif_severity(result, rule),
+                    "description": description,
+                }
             )
+
+    return findings
+
+
+def safe_markdown(value: str) -> str:
+    return value.replace("`", "'").replace("\r", " ").replace("\n", " ")
 
 
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     parser = argparse.ArgumentParser()
     parser.add_argument("--report-directory", type=Path, required=True)
+    parser.add_argument("--expected-reports", type=int, required=True)
+    parser.add_argument("--job-result", required=True)
     args = parser.parse_args()
 
-    (
-        runtime_fixable,
-        builder_fixable,
-        runtime_unfixable,
-        builder_unfixable,
-        config_findings,
-    ) = collect_findings(args.report_directory)
-    write_summary(
-        runtime_fixable,
-        builder_fixable,
-        runtime_unfixable,
-        builder_unfixable,
-        config_findings,
-    )
+    report_paths = sorted(args.report_directory.glob("docker-audit-*.json"))
+    errors = []
 
-    if runtime_fixable:
-        LOGGER.error("Fixable HIGH/CRITICAL runtime image vulnerabilities found:")
+    if len(report_paths) != args.expected_reports:
+        errors.append(
+            f"Expected {args.expected_reports} Docker Scout report(s), "
+            f"found {len(report_paths)}."
+        )
+    if args.job_result not in {"success", "skipped"}:
+        errors.append(f"Docker image audit job finished with result {args.job_result}.")
 
-        for vuln_id, package, installed, fixed, sources in runtime_fixable:
-            LOGGER.error(
-                "%s %s: %s -> %s (%s)",
-                vuln_id,
-                package,
-                installed,
-                fixed,
-                ", ".join(sources),
-            )
+    docker_skipped = args.job_result == "skipped"
+    reports = []
+
+    for report_path in report_paths:
+        try:
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+
+            if not isinstance(report, dict):
+                raise TypeError("Docker Scout report must be a JSON object.")
+
+            findings = parse_report(report)
+            image = report_path.stem.replace("docker-audit-", "", 1)
+            reports.append((image, findings))
+        except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
+            errors.append(f"Unable to process {report_path.name}: {error}")
+
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_path:
+        with open(summary_path, "a", encoding="utf-8") as file:
+            file.write("## Docker image audit\n\n")
+
+            if docker_skipped:
+                file.write("Skipped for this event.\n\n")
+
+            for image, findings in reports:
+                file.write(f"### {image}\n\n")
+
+                if not findings:
+                    file.write("No fixable vulnerabilities found.\n\n")
+                    continue
+
+                file.writelines(
+                    f"- `{safe_markdown(finding['severity'])}` "
+                    f"`{safe_markdown(finding['id'])}`: "
+                    f"{safe_markdown(finding['description'])}\n"
+                    for finding in findings
+                )
+                file.write("\n")
+
+            if errors:
+                file.write("### Report errors\n\n")
+                file.writelines(f"- {safe_markdown(error)}\n" for error in errors)
+
+    if errors:
+        for error in errors:
+            LOGGER.error("%s", error)
         return 1
 
-    LOGGER.info(
-        "No HIGH/CRITICAL runtime image vulnerabilities with a known fix were found."
-    )
+    if any(findings for _, findings in reports):
+        LOGGER.error("Fixable Docker image vulnerabilities were found.")
+        return 1
 
-    if runtime_unfixable or builder_fixable or builder_unfixable:
-        LOGGER.info(
-            "Non-blocking findings retained: runtime-unfixed=%s, builder-fixable=%s, builder-unfixed=%s.",
-            len(runtime_unfixable),
-            len(builder_fixable),
-            len(builder_unfixable),
-        )
-
+    LOGGER.info("No fixable Docker image vulnerabilities were found.")
     return 0
 
 
