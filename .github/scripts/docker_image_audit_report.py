@@ -95,9 +95,7 @@ def fixed_version_from_help(rule: dict) -> tuple[bool, str | None]:
     return False, None
 
 
-def fixed_version_from_sarif(
-    result: dict, rule: dict
-) -> tuple[bool, str | None]:
+def fixed_version_from_sarif(result: dict, rule: dict) -> tuple[bool, str | None]:
     for item in (result, rule):
         properties = item.get("properties")
         if isinstance(properties, dict) and "fixed_in" in properties:
@@ -166,9 +164,7 @@ def parse_report(report: dict) -> tuple[list[dict], list[dict]]:
             if not isinstance(description, str):
                 description = rule_id
 
-            has_fixability_data, fixed_version = fixed_version_from_sarif(
-                result, rule
-            )
+            has_fixability_data, fixed_version = fixed_version_from_sarif(result, rule)
             if not has_fixability_data:
                 raise TypeError(
                     f"Docker Scout SARIF has no fixed-version information for "
@@ -250,8 +246,7 @@ def main() -> int:
     missing_images = expected_images - seen_images
     if missing_images:
         errors.append(
-            f"Missing Docker image report(s) for: "
-            f"{', '.join(sorted(missing_images))}."
+            f"Missing Docker image report(s) for: {', '.join(sorted(missing_images))}."
         )
 
     args.output.write_text(
@@ -276,11 +271,14 @@ def main() -> int:
                 file.write("No Docker Scout reports were found.\n\n")
 
             for image in args.expected_image:
-                report = reports.get(image, {
-                    "image": image,
-                    "fixable": [],
-                    "unfixable": [],
-                })
+                report = reports.get(
+                    image,
+                    {
+                        "image": image,
+                        "fixable": [],
+                        "unfixable": [],
+                    },
+                )
                 image = report["image"]
                 file.write(f"### {image}\n\n")
 
