@@ -54,7 +54,10 @@ jobs:
   docker-image-audit:
     name: Docker image audit
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
+    env:
+      DOCKER_BUILD_SUMMARY: false
+      DOCKER_BUILD_RECORD_UPLOAD: false
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
@@ -139,6 +142,9 @@ jobs:
           --expected-image reverssh
           --expected-image e2e
           --expected-image openssh
+          --image-source "reverssh|docker/Dockerfile|audit/reverssh:latest"
+          --image-source "e2e|tests/e2e/Dockerfile|audit/e2e:latest"
+          --image-source "openssh|tests/fixtures/backends/openssh/Dockerfile|audit/openssh:latest"
           --output docker-audit-report.json
 
       - name: Upload Docker audit report

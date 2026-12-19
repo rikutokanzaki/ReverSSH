@@ -104,6 +104,33 @@ def fixed_version_from_sarif(result: dict, rule: dict) -> tuple[bool, str | None
     return fixed_version_from_help(rule)
 
 
+def package_from_sarif(result: dict, rule: dict) -> tuple[str, str]:
+    purls = []
+    for item in (result, rule):
+        properties = item.get("properties")
+        purl = properties.get("purl") if isinstance(properties, dict) else None
+        if isinstance(purl, str):
+            purls.append(purl)
+
+    help_content = rule.get("help")
+    if isinstance(help_content, dict):
+        for key in ("markdown", "text"):
+            content = help_content.get(key)
+            if isinstance(content, str):
+                match = re.search(r"pkg:[^\s|`<>]+", content)
+                if match:
+                    purls.append(match.group().rstrip(",);"))
+
+    for purl in purls:
+        package = purl.split("?", maxsplit=1)[0].split("#", maxsplit=1)[0]
+        package_path, separator, version = package.partition("@")
+        package_name = package_path.rsplit("/", maxsplit=1)[-1]
+        if package_name:
+            return package_name, version if separator and version else "unknown"
+
+    return "unknown", "unknown"
+
+
 def parse_report(report: dict) -> tuple[list[dict], list[dict]]:
     if report.get("version") != "2.1.0":
         raise TypeError("Docker Scout report is not a SARIF 2.1.0 document.")
@@ -170,10 +197,13 @@ def parse_report(report: dict) -> tuple[list[dict], list[dict]]:
                     f"Docker Scout SARIF has no fixed-version information for "
                     f"{rule_id}."
                 )
+            package, installed_version = package_from_sarif(result, rule)
 
             finding = {
                 "id": rule_id,
                 "severity": sarif_severity(result, rule),
+                "package": package,
+                "installedVersion": installed_version,
                 "description": description,
                 "fixedVersion": fixed_version,
             }
@@ -203,21 +233,79 @@ def image_name(report_path: Path) -> str:
     return name
 
 
+def parse_image_source(value: str) -> tuple[str, str, str]:
+    parts = value.split("|", maxsplit=2)
+    if len(parts) != 3 or not all(parts):
+        raise ValueError(
+            "Image sources must use the format <name>|<dockerfile>|<image-tag>."
+        )
+    return parts[0], parts[1], parts[2]
+
+
+def write_findings(
+    file,
+    heading: str,
+    findings: list[dict],
+    sources: dict[str, tuple[str, str]],
+    fixable: bool,
+) -> None:
+    file.write(f"### {heading}\n\n")
+
+    displayed = 0
+    for image, source in sources.items():
+        dockerfile, image_tag = source
+        for finding in findings:
+            if finding["image"] != image:
+                continue
+            if finding["severity"] not in {"HIGH", "CRITICAL"}:
+                continue
+
+            transition = (
+                f" -> {finding['fixedVersion']}" if fixable else ""
+            )
+            file.write(
+                f"- `{safe_markdown(finding['id'])}` in "
+                f"`{safe_markdown(finding['package'])}` "
+                f"({safe_markdown(finding['installedVersion'])}{transition})\n"
+            )
+            file.write(
+                f"  - {safe_markdown(dockerfile)} [final-image]/final "
+                f"({safe_markdown(image_tag)})\n"
+            )
+            displayed += 1
+
+    if not displayed:
+        file.write("No HIGH/CRITICAL vulnerabilities were found.\n")
+    file.write("\n")
+
+
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     parser = argparse.ArgumentParser()
     parser.add_argument("--report", type=Path, action="append", required=True)
     parser.add_argument("--expected-image", action="append", required=True)
+    parser.add_argument("--image-source", action="append", required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
 
     errors = []
     expected_images = set(args.expected_image)
+    image_sources = {}
+    for value in args.image_source:
+        try:
+            image, dockerfile, tag = parse_image_source(value)
+            if image in image_sources:
+                errors.append(f"Duplicate image source for {image}.")
+            image_sources[image] = (dockerfile, tag)
+        except ValueError as error:
+            errors.append(str(error))
+
     if len(expected_images) != len(args.expected_image):
         errors.append("Expected image names must be unique.")
+    if expected_images != set(image_sources):
+        errors.append("Image sources must match the expected images.")
 
     reports = {}
-    processed_reports = 0
 
     seen_images = set()
     for report_path in args.report:
@@ -234,12 +322,15 @@ def main() -> int:
             fixable, unfixable = parse_report(report)
             reports[image] = {
                 "image": image,
-                "fixable": fixable,
-                "unfixable": unfixable,
+                "fixable": [
+                    {**finding, "image": image} for finding in fixable
+                ],
+                "unfixable": [
+                    {**finding, "image": image} for finding in unfixable
+                ],
                 "sarif": report,
             }
             seen_images.add(image)
-            processed_reports += 1
         except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
             errors.append(f"Unable to process {report_path.name}: {error}")
 
@@ -266,45 +357,34 @@ def main() -> int:
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as file:
             file.write("## Docker image audit\n\n")
+            file.write(
+                "Docker Scout scans the final image built from every tracked Dockerfile.\n\n"
+            )
 
-            if not processed_reports:
-                file.write("No Docker Scout reports were found.\n\n")
-
-            for image in args.expected_image:
-                report = reports.get(
-                    image,
-                    {
-                        "image": image,
-                        "fixable": [],
-                        "unfixable": [],
-                    },
-                )
-                image = report["image"]
-                file.write(f"### {image}\n\n")
-
-                for classification, heading in (
-                    ("fixable", "Fixable - blocks CI"),
-                    ("unfixable", "Unfixable - reported only"),
-                ):
-                    findings = report[classification]
-                    file.write(f"#### {heading}\n\n")
-                    if not findings:
-                        file.write("No vulnerabilities found.\n\n")
-                        continue
-
-                    file.writelines(
-                        f"- `{safe_markdown(finding['severity'])}` "
-                        f"`{safe_markdown(finding['id'])}`: "
-                        f"{safe_markdown(finding['description'])}"
-                        + (
-                            f"; fixed in `{safe_markdown(finding['fixedVersion'])}`"
-                            if finding["fixedVersion"]
-                            else ""
-                        )
-                        + "\n"
-                        for finding in findings
-                    )
-                    file.write("\n")
+            all_fixable = [
+                finding
+                for report in reports.values()
+                for finding in report["fixable"]
+            ]
+            all_unfixable = [
+                finding
+                for report in reports.values()
+                for finding in report["unfixable"]
+            ]
+            write_findings(
+                file,
+                "Fixable HIGH/CRITICAL vulnerabilities (CI gate)",
+                all_fixable,
+                image_sources,
+                True,
+            )
+            write_findings(
+                file,
+                "HIGH/CRITICAL vulnerabilities without a known fix",
+                all_unfixable,
+                image_sources,
+                False,
+            )
 
             if errors:
                 file.write("### Report errors\n\n")
@@ -315,7 +395,11 @@ def main() -> int:
             LOGGER.error("%s", error)
         return 1
 
-    if any(report["fixable"] for report in reports.values()):
+    if any(
+        finding["severity"] in {"HIGH", "CRITICAL"}
+        for report in reports.values()
+        for finding in report["fixable"]
+    ):
         LOGGER.error("Fixable Docker image vulnerabilities were found.")
         return 1
 
