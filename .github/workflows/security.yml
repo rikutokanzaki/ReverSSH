@@ -87,7 +87,6 @@ jobs:
         with:
           command: cves
           image: local://audit/reverssh:latest
-          only-fixed: true
           sarif-file: docker-audit-reverssh.json
           summary: false
           write-comment: false
@@ -107,7 +106,6 @@ jobs:
         with:
           command: cves
           image: local://audit/e2e:latest
-          only-fixed: true
           sarif-file: docker-audit-e2e.json
           summary: false
           write-comment: false
@@ -127,7 +125,6 @@ jobs:
         with:
           command: cves
           image: local://audit/openssh:latest
-          only-fixed: true
           sarif-file: docker-audit-openssh.json
           summary: false
           write-comment: false
@@ -139,7 +136,9 @@ jobs:
           --report docker-audit-reverssh.json
           --report docker-audit-e2e.json
           --report docker-audit-openssh.json
-          --expected-images 3
+          --expected-image reverssh
+          --expected-image e2e
+          --expected-image openssh
           --output docker-audit-report.json
 
       - name: Upload Docker audit report

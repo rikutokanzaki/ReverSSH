@@ -4,6 +4,7 @@ import argparse
 import json
 import logging
 import os
+import re
 from pathlib import Path
 
 LOGGER = logging.getLogger("docker-image-audit-report")
@@ -49,7 +50,63 @@ def sarif_severity(result: dict, rule: dict) -> str:
     return "UNKNOWN"
 
 
-def parse_report(report: dict) -> list[dict]:
+def normalize_fixed_version(value: object) -> str | None:
+    if value is None:
+        return None
+
+    if isinstance(value, str):
+        versions = [value.strip()]
+    elif isinstance(value, list) and all(isinstance(item, str) for item in value):
+        versions = [item.strip() for item in value]
+    else:
+        raise TypeError("Docker Scout SARIF fixed_in value has an invalid type.")
+
+    versions = [
+        version
+        for version in versions
+        if version
+        and version.casefold()
+        not in {"not fixed", "no fix", "no fix available", "none", "n/a", "-"}
+    ]
+    return ", ".join(versions) if versions else None
+
+
+def fixed_version_from_help(rule: dict) -> tuple[bool, str | None]:
+    help_content = rule.get("help")
+    if not isinstance(help_content, dict):
+        return False, None
+
+    for key in ("markdown", "text"):
+        content = help_content.get(key)
+        if not isinstance(content, str):
+            continue
+
+        for line in content.splitlines():
+            match = re.search(r"fixed version\b(.*)", line, re.IGNORECASE)
+            if not match:
+                continue
+
+            value = match.group(1).strip().lstrip("|:").strip()
+            value = value.split("|", maxsplit=1)[0].strip()
+            if not value:
+                raise TypeError("Docker Scout SARIF has an empty fixed version.")
+            return True, normalize_fixed_version(value)
+
+    return False, None
+
+
+def fixed_version_from_sarif(
+    result: dict, rule: dict
+) -> tuple[bool, str | None]:
+    for item in (result, rule):
+        properties = item.get("properties")
+        if isinstance(properties, dict) and "fixed_in" in properties:
+            return True, normalize_fixed_version(properties["fixed_in"])
+
+    return fixed_version_from_help(rule)
+
+
+def parse_report(report: dict) -> tuple[list[dict], list[dict]]:
     if report.get("version") != "2.1.0":
         raise TypeError("Docker Scout report is not a SARIF 2.1.0 document.")
 
@@ -57,7 +114,8 @@ def parse_report(report: dict) -> list[dict]:
     if not isinstance(runs, list):
         raise TypeError("Docker Scout SARIF report has no runs list.")
 
-    findings = []
+    fixable = []
+    unfixable = []
     for run in runs:
         if not isinstance(run, dict):
             raise TypeError("Docker Scout SARIF report contains an invalid run.")
@@ -108,56 +166,99 @@ def parse_report(report: dict) -> list[dict]:
             if not isinstance(description, str):
                 description = rule_id
 
-            findings.append(
-                {
-                    "id": rule_id,
-                    "severity": sarif_severity(result, rule),
-                    "description": description,
-                }
+            has_fixability_data, fixed_version = fixed_version_from_sarif(
+                result, rule
             )
+            if not has_fixability_data:
+                raise TypeError(
+                    f"Docker Scout SARIF has no fixed-version information for "
+                    f"{rule_id}."
+                )
 
-    return findings
+            finding = {
+                "id": rule_id,
+                "severity": sarif_severity(result, rule),
+                "description": description,
+                "fixedVersion": fixed_version,
+            }
+            if fixed_version:
+                fixable.append(finding)
+            else:
+                unfixable.append(finding)
+
+    return fixable, unfixable
 
 
 def safe_markdown(value: str) -> str:
     return value.replace("`", "'").replace("\r", " ").replace("\n", " ")
 
 
+def image_name(report_path: Path) -> str:
+    prefix = "docker-audit-"
+    stem = report_path.stem
+
+    if not stem.startswith(prefix):
+        raise ValueError(f"Report filename must start with {prefix}.")
+
+    name = stem[len(prefix) :]
+    if not name:
+        raise ValueError("Report filename does not specify an image.")
+
+    return name
+
+
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     parser = argparse.ArgumentParser()
     parser.add_argument("--report", type=Path, action="append", required=True)
-    parser.add_argument("--expected-images", type=int, required=True)
+    parser.add_argument("--expected-image", action="append", required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
 
     errors = []
-    reports = []
-    if len(args.report) != args.expected_images:
-        errors.append(
-            f"Expected {args.expected_images} Docker image report(s), "
-            f"received {len(args.report)}."
-        )
+    expected_images = set(args.expected_image)
+    if len(expected_images) != len(args.expected_image):
+        errors.append("Expected image names must be unique.")
 
+    reports = {}
+    processed_reports = 0
+
+    seen_images = set()
     for report_path in args.report:
         try:
+            image = image_name(report_path)
+            if image not in expected_images:
+                raise ValueError(f"Unexpected image name: {image}.")
+            if image in seen_images:
+                raise ValueError(f"Duplicate report for {image}.")
+
             report = json.loads(report_path.read_text(encoding="utf-8"))
             if not isinstance(report, dict):
                 raise TypeError("Docker Scout report must be a JSON object.")
-            findings = parse_report(report)
-            image = report_path.stem.replace("docker-audit-", "", 1)
-            reports.append({"image": image, "findings": findings, "sarif": report})
+            fixable, unfixable = parse_report(report)
+            reports[image] = {
+                "image": image,
+                "fixable": fixable,
+                "unfixable": unfixable,
+                "sarif": report,
+            }
+            seen_images.add(image)
+            processed_reports += 1
         except (OSError, json.JSONDecodeError, TypeError, ValueError) as error:
             errors.append(f"Unable to process {report_path.name}: {error}")
+
+    missing_images = expected_images - seen_images
+    if missing_images:
+        errors.append(
+            f"Missing Docker image report(s) for: "
+            f"{', '.join(sorted(missing_images))}."
+        )
 
     args.output.write_text(
         json.dumps(
             {
                 "schemaVersion": 1,
-                "reports": [
-                    {"image": report["image"], "sarif": report["sarif"]}
-                    for report in reports
-                ],
+                "reports": list(reports.values()),
                 "errors": errors,
             },
             separators=(",", ":"),
@@ -171,25 +272,41 @@ def main() -> int:
         with open(summary_path, "a", encoding="utf-8") as file:
             file.write("## Docker image audit\n\n")
 
-            if not reports:
+            if not processed_reports:
                 file.write("No Docker Scout reports were found.\n\n")
 
-            for report in reports:
+            for image in args.expected_image:
+                report = reports.get(image, {
+                    "image": image,
+                    "fixable": [],
+                    "unfixable": [],
+                })
                 image = report["image"]
-                findings = report["findings"]
                 file.write(f"### {image}\n\n")
 
-                if not findings:
-                    file.write("No fixable vulnerabilities found.\n\n")
-                    continue
+                for classification, heading in (
+                    ("fixable", "Fixable - blocks CI"),
+                    ("unfixable", "Unfixable - reported only"),
+                ):
+                    findings = report[classification]
+                    file.write(f"#### {heading}\n\n")
+                    if not findings:
+                        file.write("No vulnerabilities found.\n\n")
+                        continue
 
-                file.writelines(
-                    f"- `{safe_markdown(finding['severity'])}` "
-                    f"`{safe_markdown(finding['id'])}`: "
-                    f"{safe_markdown(finding['description'])}\n"
-                    for finding in findings
-                )
-                file.write("\n")
+                    file.writelines(
+                        f"- `{safe_markdown(finding['severity'])}` "
+                        f"`{safe_markdown(finding['id'])}`: "
+                        f"{safe_markdown(finding['description'])}"
+                        + (
+                            f"; fixed in `{safe_markdown(finding['fixedVersion'])}`"
+                            if finding["fixedVersion"]
+                            else ""
+                        )
+                        + "\n"
+                        for finding in findings
+                    )
+                    file.write("\n")
 
             if errors:
                 file.write("### Report errors\n\n")
@@ -200,7 +317,7 @@ def main() -> int:
             LOGGER.error("%s", error)
         return 1
 
-    if any(report["findings"] for report in reports):
+    if any(report["fixable"] for report in reports.values()):
         LOGGER.error("Fixable Docker image vulnerabilities were found.")
         return 1
 
